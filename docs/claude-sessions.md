@@ -46,8 +46,8 @@ irm https://boards.example.com/install.ps1 | iex                                
 
 It writes `pb.cmd` beside `pb` (Windows cannot run a script by its `#!` line; Git Bash can, and uses `pb` itself) and
 adds the folder to the user's PATH (`$env:PB_NO_PATH=1` leaves PATH alone). From a session's shell, call it as
-`node "<folder>/pb"`, or `pb` once a new terminal has the PATH. `pb hook install` on Windows writes a hook that runs
-`node "<folder>/pb" hook`.
+`node "<folder>/pb"`, or `pb` once a new terminal has the PATH. `pb hook install` writes a bare `pb hook` on every
+platform, so it needs that PATH entry.
 
 Use the folder the user's instructions name for installed applications when there is one. The copy in a server's own folder
 is the source, and is never upgraded over itself.
@@ -116,7 +116,7 @@ baseline live). The server comes from `PB_URL`, else `.project-boards.json` (`pb
 | `pb inbox [--json]` | What the user answered or wrote that has not been acknowledged. |
 | `pb ack <id>... [--note <t>] [--hide]` | Acknowledges answers once acted on. The note shows to the user ("Claude picked this up: ..."). `--hide` also takes it off the page. |
 | `pb wait [--timeout <s>] [--fresh]` | Blocks until the user answers or writes something, then prints the inbox. Returns at once if the inbox is not empty, unless `--fresh`. Default 600 s, at most 3600. Run it in the background to be woken by an answer. |
-| `pb hook install [--user]` / `pb hook uninstall [--user]` | Adds (or removes) Claude Code hooks that run `pb hook` after each tool call and before the session stops, in `.claude/settings.local.json` at the project root (this machine only, since it names this pb's path), or with `--user` in `~/.claude/settings.json` for every project. Sessions started afterwards are told about the user's answers while they work: after a tool call (checked at most every 15 s) once the user has pressed **Tell sessions now** or stopped answering for a minute, and before stopping, everything new. Each session hears each answer once; it still has to `pb ack` it. The hook never fails a session: if the board cannot be reached it says nothing. |
+| `pb hook install [--user]` / `pb hook uninstall [--user]` | Adds (or removes) Claude Code hooks that run `pb hook` after each tool call and before the session stops, in `.claude/settings.local.json` at the project root (a bare `pb hook`, so the file works on any machine that has pb on its PATH; an old entry naming a pb path is replaced, and `pb hook uninstall` removes either; `pb where` warns about a hook whose path is gone or is another pb), or with `--user` in `~/.claude/settings.json` for every project. Sessions started afterwards are told about the user's answers while they work: after a tool call (checked at most every 15 s) once the user has pressed **Tell sessions now** or stopped answering for a minute, and before stopping, everything new. Each session hears each answer once; it still has to `pb ack` it. The hook never fails a session: if the board cannot be reached it says nothing. |
 | `pb upload <file>` | Uploads an image or video and prints its URL (`/media/<slug>/<file>`) for a hand-off's `media`. |
 | `pb format-request --project <slug> --name <format> --description <t> [--sample-file <f>]` | Asks for a native importer for a format the board does not read (lands on the `project-boards` project). |
 

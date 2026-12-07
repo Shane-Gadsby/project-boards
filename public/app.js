@@ -608,17 +608,23 @@ function renderHandoffCard(h) {
 	if (h.media && h.media.length) {
 		// Videos get wide columns (their controls disappear when narrow) and an Enlarge button; several videos also get
 		// a side-by-side comparison, since a click on a video belongs to its own controls.
-		const videos = h.media.filter((m) => m.url && m.kind === 'video').length;
+		const videos = h.media.filter((m) => m.url && mediaKind(m) === 'video').length;
 		const figure = (m) => {
 			if (!m.url) {
 				return `<figure><div class="none">(media not available)</div>${m.caption ? `<figcaption>${esc(m.caption)}</figcaption>` : ''}</figure>`;
 			}
-			if (m.kind === 'video') {
-				return `<figure class="vid" data-caption="${esc(m.caption)}"><video src="${esc(mediaUrl(m.url))}" muted controls playsinline preload="metadata"></video><figcaption>${esc(m.caption)}<button type="button" class="enlarge">Enlarge</button></figcaption></figure>`;
+			if (mediaKind(m) === 'audio') {
+				// Wide, like a video, so the player's controls and time stay usable; no autoplay, so it is silent until played.
+				return `<figure class="aud"><audio src="${esc(mediaUrl(m.url))}" controls preload="metadata"></audio>${m.caption ? `<figcaption>${esc(m.caption)}</figcaption>` : ''}</figure>`;
+			}
+			if (mediaKind(m) === 'video') {
+				// Videos start muted (browsers only autoplay muted ones, and a page of them should not blare), so say so and
+				// give a one-click unmute; the native mute button is easy to miss and a muted video looks like one with no sound.
+				return `<figure class="vid" data-caption="${esc(m.caption)}"><video src="${esc(mediaUrl(m.url))}" muted controls playsinline preload="metadata"></video><figcaption>${esc(m.caption)}<button type="button" class="unmute" title="Videos start muted. Click to hear this one.">Sound is off: click to unmute</button><button type="button" class="enlarge">Enlarge</button></figcaption></figure>`;
 			}
 			return `<figure><img src="${esc(mediaUrl(m.url))}" alt="${esc(m.caption)}" loading="lazy">${m.caption ? `<figcaption>${esc(m.caption)}</figcaption>` : ''}</figure>`;
 		};
-		html += `<div class="media${videos ? ' has-video' : ''}">${h.media.map(figure).join('')}${videos > 1 ? `<button type="button" class="compare">Compare the ${videos} videos side by side</button>` : ''}</div>`;
+		html += `<div class="media${videos || h.media.some((m) => m.url && mediaKind(m) === 'audio') ? ' has-video' : ''}">${h.media.map(figure).join('')}${videos > 1 ? `<button type="button" class="compare">Compare the ${videos} videos side by side</button>` : ''}</div>`;
 	}
 	n.innerHTML = html;
 
@@ -2384,6 +2390,12 @@ document.addEventListener('click', (e) => {
 		showGalleryImage();
 		return;
 	}
+	const unmute = e.target.closest('.media .unmute');
+	if (unmute) {
+		const v = $('video', unmute.closest('figure'));
+		v.muted = !v.muted;
+		return;
+	}
 	const button = e.target.closest('.media .enlarge, .media .compare');
 	if (button) {
 		const figs = button.classList.contains('enlarge') ? [button.closest('figure')] : $$('figure.vid', button.closest('.media'));
@@ -2395,6 +2407,15 @@ document.addEventListener('click', (e) => {
 		openVideos(list);
 	}
 });
+// The button follows the video's real state, so the native mute control and this button agree. volumechange does not
+// bubble, hence the capture listener.
+document.addEventListener('volumechange', (e) => {
+	const b = e.target.matches && e.target.matches('.media figure.vid video') ? $('.unmute', e.target.closest('figure')) : null;
+	if (b) {
+		b.textContent = e.target.muted ? 'Sound is off: click to unmute' : 'Sound is on: click to mute';
+		b.classList.toggle('on', !e.target.muted);
+	}
+}, true);
 $('#lightbox').addEventListener('click', (e) => {
 	if (e.target === e.currentTarget || e.target.tagName === 'IMG') {
 		closeLightbox();

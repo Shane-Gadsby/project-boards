@@ -515,8 +515,23 @@ function validateHandoff(rec) {
 		if (!Array.isArray(rec.media)) {
 			throw httpError(400, 'media must be an array of {url, kind, caption}');
 		}
-		rec.media = rec.media.map((m) => ({ url: String(m.url || ''), kind: m.kind === 'video' ? 'video' : 'image', caption: m.caption || '' }));
+		rec.media = rec.media.map((m) => ({ url: String(m.url || ''), kind: mediaKind(m), caption: m.caption || '' }));
 	}
+}
+
+// image, video or audio. The file's extension wins over the kind the caller sent: an MP3 filed as "image" shows a broken
+// picture and no player (it happened), and nobody sends a kind on purpose for a file whose name says what it is.
+const AUDIO_EXT = /\.(mp3|ogg|oga|opus|wav|flac|m4a|aac)(\?|#|$)/i;
+const VIDEO_EXT = /\.(mp4|webm|mov|m4v|ogv)(\?|#|$)/i;
+function mediaKind(m) {
+	const url = String(m.url || '');
+	if (AUDIO_EXT.test(url)) {
+		return 'audio';
+	}
+	if (VIDEO_EXT.test(url)) {
+		return 'video';
+	}
+	return m.kind === 'video' || m.kind === 'audio' ? m.kind : 'image';
 }
 
 // Global rules 1 and 2: a look shows the user the thing itself. Imported history is exempt.
@@ -614,7 +629,7 @@ function ownMedia(proj, list) {
 	return (Array.isArray(list) ? list : [])
 		.filter((m) => m && typeof m.url === 'string' && m.url.startsWith(`/media/${proj.meta.slug}/`))
 		.slice(0, 20)
-		.map((m) => ({ url: m.url, kind: m.kind === 'video' ? 'video' : 'image', caption: String(m.caption || '').slice(0, 200) }));
+		.map((m) => ({ url: m.url, kind: mediaKind(m), caption: String(m.caption || '').slice(0, 200) }));
 }
 
 // The user answers from the page: a choice/text answer and note, one step of a hands-on set, or `clear` for all of it.
@@ -960,7 +975,8 @@ function readBody(req, { raw = false, limit = MAX_BODY } = {}) {
 const MIME = {
 	'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
 	'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
-	'.svg': 'image/svg+xml', '.mp4': 'video/mp4', '.webm': 'video/webm', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8',
+	'.svg': 'image/svg+xml', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/mp4', '.ogv': 'video/ogg',
+	'.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg', '.wav': 'audio/wav', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8',
 	'.md': 'text/markdown; charset=utf-8', '.ico': 'image/x-icon',
 };
 
@@ -974,12 +990,28 @@ function servePage(req, res, file) {
 	res.end(html);
 }
 
-function serveFile(res, file) {
+function serveFile(res, file, req) {
 	if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
 		send(res, 404, { error: 'not found' });
 		return;
 	}
-	res.writeHead(200, { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+	const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+	// Browsers seek in audio and video with Range requests; without an answer the scrub bar of an MP3 does nothing.
+	const size = fs.statSync(file).size;
+	const range = req && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+	if (range && (range[1] || range[2])) {
+		const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+		const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+		if (start > end || start >= size) {
+			res.writeHead(416, { 'Content-Range': `bytes */${size}` });
+			res.end();
+			return;
+		}
+		res.writeHead(206, { 'Content-Type': type, 'Cache-Control': 'no-cache', 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
+		fs.createReadStream(file, { start, end }).pipe(res);
+		return;
+	}
+	res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache', 'Accept-Ranges': 'bytes', 'Content-Length': size });
 	fs.createReadStream(file).pipe(res);
 }
 
@@ -1702,7 +1734,7 @@ async function route(req, res) {
 		if (!SLUG_RE.test(slug) || file.includes('/') || file.startsWith('.')) {
 			throw httpError(400, 'bad media path');
 		}
-		return serveFile(res, path.join(projectDir(slug), 'media', file));
+		return serveFile(res, path.join(projectDir(slug), 'media', file), req);
 	}
 	if ((parts[0] === 'enrol' || parts[0] === 'enroll') && method === 'GET') {
 		return send(res, 200, enrolText({ base: baseUrl(req), root: CLIENT_ROOT, projects: [...projects.values()].map((p) => p.meta), rules: rulesMarkdown(), cliVersion: info && info.version }), { 'Content-Type': 'text/markdown; charset=utf-8' });

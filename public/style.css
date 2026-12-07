@@ -126,8 +126,11 @@ main { padding: 16px; max-width: 1500px; margin: 0 auto; }
 .media.has-video { grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); }
 /* A very wide recording (a strip of a page) would be a few pixels tall; letterbox it so the controls always fit. */
 .media video { cursor: default; background: #000; min-height: 72px; object-fit: contain; }
-.media figure.vid figcaption { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-top: 2px; }
-.media .enlarge { flex: none; font-size: 12px; padding: 1px 8px; }
+.media figure.vid figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px; margin-top: 2px; }
+.media .enlarge, .media .unmute { flex: none; font-size: 12px; padding: 1px 8px; }
+.media .unmute { margin-left: auto; }
+.media .unmute.on { color: var(--muted); }
+.media audio { width: 100%; }
 .media .compare { grid-column: 1 / -1; justify-self: start; font-size: 12.5px; }
 .steps { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 8px; }
 .step { border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; }
