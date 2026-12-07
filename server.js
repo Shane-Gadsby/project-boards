@@ -175,6 +175,10 @@ function normalizeProject(p) {
 		maxSubagents: clampInt(p.maxSubagents, 0, 10, 0),
 		lanes: Array.isArray(p.lanes) ? p.lanes.filter((l) => l && typeof l.id === 'string') : [],
 		banner: p.banner || '',
+		// The project's own working rules ("all code is braced GDScript"), on the board rather than in each machine's
+		// memory, and a living hand-over note (where the last session stopped, what is next). pb start prints both.
+		conventions: p.conventions || '',
+		...(p.handover && p.handover.text ? { handover: p.handover } : {}),
 		busy: p.busy && typeof p.busy === 'object' ? p.busy : {},
 		...(p.archived ? { archived: p.archived } : {}),
 		created: p.created || now(),
@@ -433,7 +437,7 @@ function wakeWaiters(proj) {
 // Tasks
 
 const TASK_FIELDS = ['title', 'state', 'status', 'owner', 'claimed', 'branch', 'results', 'needs', 'file', 'body',
-	'summary', 'tags', 'priority', 'source'];
+	'summary', 'tags', 'priority', 'source', 'next'];
 
 function nextTaskId(proj) {
 	let max = 0;
@@ -1558,9 +1562,17 @@ async function route(req, res) {
 						throw httpError(409, `these settings are for "${body.slug}", not "${slug}": nothing was saved`);
 					}
 					const m = { ...proj.meta };
-					for (const k of ['name', 'path', 'description', 'banner']) {
+					for (const k of ['name', 'path', 'description', 'banner', 'conventions']) {
 						if (body[k] !== undefined) {
 							m[k] = String(body[k]);
+						}
+					}
+					if (body.handover !== undefined) {
+						const text = String((typeof body.handover === 'object' ? body.handover && body.handover.text : body.handover) || '').trim();
+						if (text) {
+							m.handover = { text, at: now(), by: actor };
+						} else {
+							delete m.handover;
 						}
 					}
 					if (body.maxSubagents !== undefined) {

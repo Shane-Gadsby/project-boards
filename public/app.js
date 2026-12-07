@@ -1156,6 +1156,8 @@ function openSettings() {
 	f.maxSubagents.value = String(p.maxSubagents);
 	f.lanes.value = (p.lanes || []).map((l) => l.name).join(', ');
 	f.banner.value = p.banner || '';
+	f.conventions.value = p.conventions || '';
+	f.handover.value = (p.handover && p.handover.text) || '';
 	$('#onboard-url').textContent = `${location.origin}${BASE}/onboard/${p.slug}`;
 	$('#new-key').hidden = true; // a key shown earlier is not shown again
 	renderKeys().catch(() => {});
@@ -1166,7 +1168,8 @@ function openSettings() {
 }
 
 function settingsValues(f) {
-	return { name: f.name.value, path: f.path.value, description: f.description.value, maxSubagents: Number(f.maxSubagents.value), banner: f.banner.value };
+	return { name: f.name.value, path: f.path.value, description: f.description.value, maxSubagents: Number(f.maxSubagents.value), banner: f.banner.value,
+		conventions: f.conventions.value, handover: f.handover.value };
 }
 
 async function saveSettings() {

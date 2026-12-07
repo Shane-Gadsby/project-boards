@@ -130,7 +130,7 @@ contains the current directory.
   pb unarchive                      restore it (deleting a project is only possible on the board page)
   pb register <slug> --name <name> [--path <dir>] [--lanes "PC1,PC2"] [--max-subagents N] [--description <text>]
   pb settings                       show this project's settings (maxSubagents, lanes, banner, busy)
-  pb set [--max-subagents N] [--banner <text>] [--lanes "a,b"] [--name <n>] [--path <dir>]
+  pb set [--max-subagents N] [--banner <text>] [--lanes "a,b"] [--name <n>] [--path <dir>] [--conventions <text>]
   pb rules                          the user's global rules (all projects): read and follow them every session
   pb busy <lane|all> <text>         show "Claude is using this - leave it alone" on a lane; pb busy <lane> --clear
   pb agents                         maxSubagents and how many tasks are being worked on now
@@ -138,7 +138,7 @@ contains the current directory.
   pb tasks [--status todo|active|done] [--wide] [--json]   ids are never cut; --wide shows each full state
   pb task <id>                      one task, with its body and log
   pb add --title <t> [--id <id>] [--state <s>] [--owner <o>] [--branch <b>] [--results <p>] [--body-file <f>] [--file <path>]
-  pb update <id> [--state <s>] [--status todo|active|done] [--owner <o>] [--title <t>] [--branch <b>] [--note <text>] ...
+  pb update <id> [--state <s>] [--status todo|active|done] [--owner <o>] [--title <t>] [--branch <b>] [--note <text>] [--next <step>] ...
                                     add/update also take --tag <t> / --untag <t> (repeatable)
   pb import-md <dir> [--dry-run]    upsert every <id>-<slug>.md task file (State:/Owner:/Claimed:/Branch:/Results:/Needs:)
   pb import-json <file>             upsert tasks from [{id, title, state, ...}]
@@ -152,6 +152,9 @@ contains the current directory.
                                     {"file": "shot.png"} (uploaded, video kind from .mp4/.webm/.mov), "reopen": true
                                     works as --reopen, "done": true imports one as already answered and acted on
   pb handoffs [--state pending|answered|acted] [--json]
+  pb start                          a session's whole start in one call: login, settings, hand-over note, conventions,
+                                    rules, inbox, active tasks with their next step (the SessionStart hook prints it)
+  pb handover "<text>" | --clear    the project's hand-over note: where you stopped and what is next (pb start shows it)
   pb inbox [--json]                 what the user answered or said that you have not acknowledged
   pb ack <id> [--note <text>] [--hide]   mark an answer as acted on (do this once you have recorded/acted on it)
   pb wait [--timeout <seconds>]     block until the user answers something (prints the inbox); default 600
@@ -1196,6 +1199,63 @@ function handoffLines(h) {
 	return out;
 }
 
+// pb start: everything a fresh session needs, in one call and a few lines, in place of ensure + whoami + settings +
+// rules + inbox + tasks. Each part says "nothing" when empty rather than vanishing, so a quiet board reads as checked.
+// The SessionStart hook prints the same (pb hook).
+async function startBrief(slug) {
+	const P = `/api/projects/${enc(slug)}`;
+	const get = (p) => request('GET', p).then((r) => (r.ok ? r.data : null), () => null);
+	const [me, p, rules, inbox, active, all, edited] = await Promise.all([get('/api/auth/me'), get(P), get('/api/rules'), get(`${P}/inbox`),
+		get(`${P}/tasks?status=active&full=1`), get(`${P}/tasks`), editedDocs(slug)]);
+	if (!p) {
+		die(`no project ${slug} on ${BASE} (or this machine cannot read it: pb whoami)`);
+	}
+	const out = [];
+	const who = !me ? 'login unknown' : me.signedIn ? `signed in as "${me.name}"` : me.mode === 'required' ? 'NOT signed in: pb login' : 'logins off';
+	out.push(`Project Boards: ${slug} ("${p.name}") at ${BASE}${BASE !== SERVER ? ` (the LAN address; ${SERVER} does not answer from here, which is fine)` : ''}, ${who}, pb ${VERSION}`);
+	if (p.archived) {
+		out.push(`ARCHIVED: this board is read-only. If this folder belongs to another project, pass --project <slug>.`);
+	}
+	const busy = Object.entries(p.busy || {}).map(([l, b]) => `${l} (${b.text}, since ${ago(b.since)})`);
+	out.push(`Settings: sub-agents up to ${p.maxSubagents}${p.maxSubagents === 0 ? ' (work alone)' : ''}; lanes ${(p.lanes || []).map((l) => l.name).join(', ') || 'none'}; busy ${busy.join(', ') || 'nothing'}${p.banner ? `; banner: ${p.banner}` : ''}`);
+	if (p.handover) {
+		out.push(`Hand-over (${ago(p.handover.at)}, ${p.handover.by}): ${p.handover.text}`);
+	}
+	out.push(p.conventions ? `Conventions for this project:\n${p.conventions.trim().split('\n').map((l) => `  ${l}`).join('\n')}` : 'Conventions: none set (pb set --conventions "...")');
+	if (rules) {
+		out.push(`Global rules (updated ${rules.updated}): follow them.`);
+		rules.rules.forEach((x, i) => out.push(`  ${i + 1}. ${x.text}`));
+	}
+	if (inbox && inbox.length) {
+		out.push(`Inbox (${inbox.length}): act on these first, then pb ack <id>`);
+		inbox.forEach((h) => handoffLines({ ...h, state: 'answered' }).forEach((l) => out.push(`  ${l}`)));
+	} else {
+		out.push('Inbox: nothing new');
+	}
+	if (edited.length) {
+		out.push(`Docs the user edited, unread (${edited.length}): ${edited.map((d) => d.id).join(', ')} (pb doc <id>)`);
+	}
+	if (active && active.length) {
+		out.push(`Active tasks (${active.length}):`);
+		for (const t of active.slice(0, 12)) {
+			const last = (t.log || [])[t.log.length - 1];
+			out.push(`  ${t.id}: ${t.title} [${t.state}]${t.next ? `\n      next: ${t.next}` : ''}${last ? `\n      last note (${ago(last.at)}): ${String(last.text).replace(/\s+/g, ' ').slice(0, 200)}` : ''}`);
+		}
+		if (active.length > 12) {
+			out.push(`  ... and ${active.length - 12} more (pb tasks --status active)`);
+		}
+	} else {
+		out.push('Active tasks: none');
+	}
+	const needed = (all || []).filter((t) => t.neededBy && t.status !== 'done');
+	if (needed.length) {
+		out.push(`Other projects are waiting on: ${needed.map((t) => `${t.id} (${t.neededBy.map((n) => n.from).join(', ')})`).join('; ')} (pb needed)`);
+	}
+	const c = p.counts || {};
+	out.push(`Board: ${c.todo || 0} todo, ${c.active || 0} active; ${c.waiting || 0} hand-off${c.waiting === 1 ? '' : 's'} waiting on the user; ${c.reports || 0} new report${c.reports === 1 ? '' : 's'}${c.reports ? ' (pb reports)' : ''}`);
+	return out;
+}
+
 function printHandoff(h) {
 	handoffLines(h).forEach((l) => console.log(l));
 }
@@ -1287,6 +1347,23 @@ async function hook() {
 	const session = String(input.session_id || 'manual').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80) || 'manual';
 	const st = hookState(session);
 	st.told = st.told || {};
+	if (event === 'SessionStart') {
+		// The whole brief (pb start), once. What it lists from the inbox counts as told, so the next tool call does not
+		// repeat it.
+		const slug = BASE ? await hookProject(st) : null;
+		const p = slug && (await hookGet(`/api/projects/${enc(slug)}`));
+		if (!p) {
+			saveHookState(session, st);
+			return;
+		}
+		const lines = await startBrief(slug);
+		for (const h of (await hookGet(`/api/projects/${enc(slug)}/inbox`)) || []) {
+			st.told[h.id] = h.userUpdatedAt;
+		}
+		saveHookState(session, st);
+		console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: `${lines.join('\n')}\n\nAct on the inbox before carrying on; obey the sub-agent limit and the rules above.` }, suppressOutput: true }));
+		return;
+	}
 	const stopping = event === 'Stop' || event === 'SubagentStop';
 	if (!stopping && st.checked && Date.now() - st.checked < HOOK_EVERY_MS) {
 		return;
@@ -1357,12 +1434,12 @@ function hookInstall(o, remove) {
 	// pb is on every machine's PATH (Windows has pb.cmd beside it; Git Bash runs the #! script). An old absolute-path
 	// entry is matched by isPbHook below, so it is replaced rather than kept beside this one.
 	const command = 'pb hook';
-	for (const ev of ['PostToolUse', 'Stop']) {
+	for (const ev of ['SessionStart', 'PostToolUse', 'Stop']) {
 		const groups = (settings.hooks[ev] || [])
 			.map((g) => ({ ...g, hooks: (g.hooks || []).filter((x) => !isPbHook(x.command)) }))
 			.filter((g) => g.hooks.length);
 		if (!remove) {
-			groups.push({ ...(ev === 'PostToolUse' ? { matcher: '*' } : {}), hooks: [{ type: 'command', command, timeout: 10 }] });
+			groups.push({ ...(ev === 'PostToolUse' ? { matcher: '*' } : {}), hooks: [{ type: 'command', command, timeout: ev === 'SessionStart' ? 20 : 10 }] });
 		}
 		if (groups.length) {
 			settings.hooks[ev] = groups;
@@ -1375,7 +1452,7 @@ function hookInstall(o, remove) {
 	}
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
-	console.log(remove ? `removed the pb hook from ${file}` : `added the pb hook to ${file} (PostToolUse and Stop): sessions started from now on hear about the user's answers while they work`);
+	console.log(remove ? `removed the pb hook from ${file}` : `added the pb hook to ${file} (SessionStart, PostToolUse and Stop): sessions started from now on begin with the board's brief (pb start) and hear about the user's answers while they work`);
 	if (!remove && !pbOnPath()) {
 		console.error('pb: "pb" is not on this machine\'s PATH, so the hook will fail (silently, Claude never sees it). Put the folder holding pb on PATH, then check with: pb where');
 	}
@@ -1665,7 +1742,7 @@ async function main() {
 			if (o['max-subagents'] !== undefined) {
 				body.maxSubagents = Number(o['max-subagents']);
 			}
-			for (const k of ['banner', 'name', 'description']) {
+			for (const k of ['banner', 'name', 'description', 'conventions']) {
 				if (o[k] !== undefined) {
 					body[k] = o[k] === true ? '' : o[k];
 				}
@@ -1717,7 +1794,7 @@ async function main() {
 		case 'update': {
 			const slug = await resolveProject(o);
 			const body = {};
-			for (const k of ['title', 'state', 'status', 'owner', 'claimed', 'branch', 'results', 'needs', 'summary', 'priority', 'source', 'note']) {
+			for (const k of ['title', 'state', 'status', 'owner', 'claimed', 'branch', 'results', 'needs', 'summary', 'priority', 'source', 'note', 'next']) {
 				if (typeof o[k] === 'string') {
 					body[k] = o[k];
 				}
@@ -1885,6 +1962,19 @@ async function main() {
 				const pending = hs.filter((h) => h.state === 'pending').length;
 				console.log(`(${hs.length} hand-offs${pending ? `; ${pending} pending, ${waiting} of them waiting on the user: info notes and hidden ones are not counted as waiting` : ''})`);
 			}
+			return;
+		}
+		case 'start':
+			console.log((await startBrief(await resolveProject(o))).join('\n'));
+			return;
+		case 'handover': {
+			const text = o.clear ? '' : o._.join(' ');
+			if (!text && !o.clear) {
+				die('pb handover "<where I stopped, what is next>" | pb handover --clear');
+			}
+			const slug = await resolveProject(o);
+			await api('PATCH', `/api/projects/${enc(slug)}`, { handover: text });
+			console.log(o.clear ? `${slug}: hand-over note cleared` : `${slug}: hand-over note saved (pb start prints it first)`);
 			return;
 		}
 		case 'inbox': {
