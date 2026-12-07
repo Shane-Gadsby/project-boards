@@ -141,10 +141,19 @@ contains the current directory.
   pb agents                         maxSubagents and how many tasks are being worked on now
 
   pb tasks [--status todo|active|done] [--wide] [--json]   ids are never cut; --wide shows each full state
-  pb task <id>                      one task, with its body and log
+         [--archived | --q <text>]  done tasks untouched for 30 days are archived and left out of the list; --archived
+                                    lists them too, --q searches every task (id, title, summary, body, log)
+  pb task <id> [--log-tail N] [--full] [--hidden]   one task as JSON: its summary first, then the body and log. With a
+                                    summary set only the newest 10 log entries come (the summary stands in for the
+                                    rest); --log-tail N picks how many, --full all of them, --hidden adds hidden ones
+  pb log edit <task> <entry> <text> | pb log hide|unhide|rm <task> <entry>
+                                    tidy a task's log (entry ids are in pb task). Edit rewrites an entry (marked edited),
+                                    hide keeps it but leaves it out of normal reads, rm deletes it. Each is an event.
   pb add --title <t> [--id <id>] [--state <s>] [--owner <o>] [--branch <b>] [--results <p>] [--body-file <f>] [--file <path>]
   pb update <id> [--state <s>] [--status todo|active|done] [--owner <o>] [--title <t>] [--branch <b>] [--note <text>] [--next <step>] ...
                                     --commit [sha] adds a log note with that commit's short hash and subject (default HEAD)
+                                    --summary <text>: the task's pinned summary (where it stands, what was decided, what is
+                                    left), shown above the log. Rewrite it when the log gets long; --summary "" clears it
                                     add/update also take --tag <t> / --untag <t> (repeatable)
   pb import-md <dir> [--dry-run]    upsert every <id>-<slug>.md task file (State:/Owner:/Claimed:/Branch:/Results:/Needs:)
   pb sync-md <dir> [--check] [--prefer board|file]
@@ -171,6 +180,8 @@ contains the current directory.
   pb start                          a session's whole start in one call: login, settings, hand-over note, conventions,
                                     rules, inbox, active tasks with their next step (the SessionStart hook prints it)
   pb handover "<text>" | --clear    the project's hand-over note: where you stopped and what is next (pb start shows it)
+  pb handoffs withdraw <id>... [--note <text>]   withdraw hand-offs that no longer apply: unanswered ones are hidden and
+         | --all-pending [--before <date>]       moved to the finished list (answered ones are skipped: pb ack those)
   pb inbox [--json]                 what the user answered or said that you have not acknowledged
   pb ack <id> [--note <text>] [--hide]   mark an answer as acted on (do this once you have recorded/acted on it)
   pb wait [--timeout <seconds>]     block until the user answers something (prints the inbox); default 600
@@ -225,7 +236,9 @@ Depending on other projects (no registration needed; see ${BASE}/deps):
 `;
 
 // Flags that never take a value, so "pb deps --strict engine/83" keeps the ref.
-const BOOLEAN_FLAGS = new Set(['json', 'strict', 'until-change', 'dry-run', 'clear', 'fresh', 'hide', 'all', 'local', 'force', 'no-browser', 'unseen', 'meta', 'toc', 'check', 'yes', 'reopen', 'verbose']);
+// How many of a task's newest log entries `pb task` shows when the task has a summary.
+const TASK_LOG_TAIL = 10;
+const BOOLEAN_FLAGS = new Set(['all', 'all-pending', 'archived', 'check', 'clear', 'dry-run', 'force', 'fresh', 'full', 'hidden', 'hide', 'json', 'local', 'meta', 'no-browser', 'reopen', 'strict', 'toc', 'unseen', 'until-change', 'verbose', 'yes']);
 
 function args(argv) {
 	const out = { _: [] };
@@ -1282,7 +1295,7 @@ function handoffLines(h) {
 		: `${h.answer ?? ''}${h.note ? ` | note: ${h.note}` : ''}`;
 	// In the inbox with nothing left in it: the user cleared the answer.
 	const withdrawn = h.state === 'answered' && h.kind !== 'message' && !ans.trim() && !(h.replyMedia || []).length;
-	out.push(`[${withdrawn ? 'withdrawn' : h.state || ''}] ${h.id} (${h.kind}${h.lane ? `, ${h.lane}` : ''}${h.visible === false ? ', hidden' : ''}): ${h.title || h.question}`);
+	out.push(`[${withdrawn || h.withdrawnAt ? 'withdrawn' : h.state || ''}] ${h.id} (${h.kind}${h.lane ? `, ${h.lane}` : ''}${h.visible === false ? ', hidden' : ''}): ${h.title || h.question}`);
 	if (h.kind === 'message' && h.question) {
 		out.push(`    message: ${String(h.question).replace(/\n/g, '\n             ')}`);
 	}
@@ -2268,18 +2281,67 @@ async function main() {
 		}
 		case 'tasks': {
 			const slug = await resolveProject(o);
-			const q = typeof o.status === 'string' ? `?status=${enc(o.status)}` : '';
-			const tasks = await api('GET', `/api/projects/${enc(slug)}/tasks${q}`);
+			const q = new URLSearchParams({ meta: '1' });
+			for (const k of ['status', 'q']) {
+				if (typeof o[k] === 'string') {
+					q.set(k, o[k]);
+				}
+			}
+			if (o.archived) {
+				q.set('archived', '1');
+			}
+			const { tasks, archived } = await api('GET', `/api/projects/${enc(slug)}/tasks?${q}`);
 			if (o.json) {
 				console.log(JSON.stringify(tasks, null, 2));
 			} else {
 				printTasks(tasks, !!o.wide);
+				if (archived) {
+					console.log(`(${archived} older done tasks are archived and not listed: pb tasks --archived, or --q <text> to search)`);
+				}
 			}
 			return;
 		}
 		case 'task': {
-			const t = await api('GET', `/api/projects/${enc(await resolveProject(o))}/tasks/${enc(o._[0])}`);
-			console.log(JSON.stringify(t, null, 2));
+			if (!o._[0]) {
+				die('pb task <id> [--log-tail N] [--full] [--hidden]');
+			}
+			const q = new URLSearchParams();
+			if (o.hidden) {
+				q.set('hidden', '1');
+			}
+			if (o['log-tail'] !== undefined) {
+				q.set('logTail', String(o['log-tail']));
+			}
+			let t = await api('GET', `/api/projects/${enc(await resolveProject(o))}/tasks/${enc(o._[0])}?${q}`);
+			// A long log is what makes opening a task dear, so once there is a summary to stand in for it only the newest
+			// entries come, and it says how many it left out. --full brings all of it.
+			if (t.summary && !o.full && o['log-tail'] === undefined && (t.log || []).length > TASK_LOG_TAIL) {
+				t = { ...t, logTotal: t.log.length, log: t.log.slice(-TASK_LOG_TAIL) };
+			}
+			// Summary first, the log last: it is the part that grows, and what is read first is what is read.
+			const { summary, body, log, logTotal, logHidden, ...head } = t;
+			const out = { ...head, ...(summary ? { summary } : {}), ...(body !== undefined ? { body } : {}), ...(logHidden ? { logHidden: `${logHidden} hidden entries left out (--hidden shows them)` } : {}),
+				...(logTotal ? { logCut: `showing the newest ${(log || []).length} of ${logTotal} log entries (--full for all, --log-tail N)` } : {}), log };
+			console.log(JSON.stringify(out, null, 2));
+			return;
+		}
+		case 'log': {
+			const [sub, task, entry, ...words] = o._;
+			if (!['edit', 'hide', 'unhide', 'rm'].includes(sub) || !task || !entry) {
+				die('pb log edit <task> <entry> <text> | pb log hide|unhide|rm <task> <entry>   (entry ids: pb task <id>)');
+			}
+			const url = `/api/projects/${enc(await resolveProject(o))}/tasks/${enc(task)}/log/${enc(entry)}`;
+			if (sub === 'rm') {
+				await api('DELETE', url);
+				console.log(`removed log entry ${entry} of task ${task}`);
+				return;
+			}
+			const text = typeof o.text === 'string' ? o.text : words.join(' ');
+			if (sub === 'edit' && !text) {
+				die('pb log edit <task> <entry> <new text>');
+			}
+			await api('PATCH', url, sub === 'edit' ? { text } : { hidden: sub === 'hide' });
+			console.log(`${sub === 'edit' ? 'edited' : sub === 'hide' ? 'hid' : 'unhid'} log entry ${entry} of task ${task}`);
 			return;
 		}
 		case 'add':
@@ -2472,6 +2534,19 @@ async function main() {
 		}
 		case 'handoffs': {
 			const slug = await resolveProject(o);
+			if (o._[0] === 'withdraw') {
+				const ids = o._.slice(1);
+				if (!ids.length && !o['all-pending']) {
+					die('pb handoffs withdraw <id>... | pb handoffs withdraw --all-pending [--before <date>] [--note <text>]');
+				}
+				const r = await api('POST', `/api/projects/${enc(slug)}/handoffs/withdraw`, {
+					...(ids.length ? { ids } : { allPending: true, ...(typeof o.before === 'string' ? { before: o.before } : {}) }),
+					...(typeof o.note === 'string' ? { note: o.note } : {}),
+				});
+				r.skipped.forEach((x) => console.log(`skipped ${x.id}: ${x.why}`));
+				console.log(`withdrew ${r.withdrawn.length} hand-off${r.withdrawn.length === 1 ? '' : 's'}${r.withdrawn.length ? `: ${r.withdrawn.join(', ')}` : ''}`);
+				return;
+			}
 			const q = typeof o.state === 'string' ? `?state=${enc(o.state)}` : '';
 			const hs = await api('GET', `/api/projects/${enc(slug)}/handoffs${q}`);
 			if (o.json) {

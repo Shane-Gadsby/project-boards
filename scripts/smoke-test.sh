@@ -40,6 +40,16 @@ check "pb use" "$PB" use "$BASE" --project demo
 cd sub
 check "tasks from a subfolder" "$PB" tasks
 has "the task is listed" "first task"
+check "summary" "$PB" update 1 --summary "where it stands" --note "noisy step"
+check "task shows summary" "$PB" task 1
+has "summary is there" "where it stands"
+ENTRY=$("$PB" task 1 | sed -n 's/.*"id": "\([0-9a-f]\{6\}\)".*/\1/p' | head -1)
+check "hide a log entry" "$PB" log hide 1 "$ENTRY"
+check "hidden entry is left out" sh -c "! \"$PB\" task 1 | grep -q noisy"
+check "edit it" "$PB" log edit 1 "$ENTRY" "tidied step"
+check "remove it" "$PB" log rm 1 "$ENTRY"
+check "withdraw hand-offs" sh -c "\"$PB\" ask --id old --title Old --question 'still?' >/dev/null && \"$PB\" handoffs withdraw --all-pending"
+has "one withdrawn" "withdrew 1 hand-off"
 check "where" "$PB" where
 has "marker chosen" ".project-boards.json"
 cd ..
