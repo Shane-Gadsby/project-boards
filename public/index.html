@@ -157,7 +157,22 @@
 			<h3 class="section-title">Signed-in apps</h3>
 			<p class="hint">Each machine running Claude signs in once with <code>pb login</code> (it opens a tab here to approve it). Get pb with <code id="install-cmd"></code>.</p>
 			<div class="access-table-wrap"><table class="access-table" id="tokens-table"></table></div>
-			<div class="access-row"><input id="token-name" placeholder="Name for a token (for a script or CI)"><button type="button" id="make-token">Make a token</button></div>
+			<div class="access-row">
+				<input id="token-name" placeholder="Name for a token (for a script or CI)">
+				<select id="token-access" title="Full is what pb login gets. Limited is for a process: it can only do what you tick.">
+					<option value="full">Full access</option>
+					<option value="limited">Limited to...</option>
+				</select>
+				<select id="token-project" title="Which project a limited token may touch" hidden></select>
+				<span id="token-scopes" hidden>
+					<label><input type="checkbox" value="read" checked> read</label>
+					<label><input type="checkbox" value="tasks"> tasks</label>
+					<label><input type="checkbox" value="handoffs"> hand-offs</label>
+					<label><input type="checkbox" value="docs"> docs</label>
+				</span>
+				<button type="button" id="make-token">Make a token</button>
+			</div>
+			<p class="hint">A limited token reads, or writes tasks, hand-offs or docs, in one project or all; its changes show in logs as <code>claude (name)</code>.</p>
 			<div class="new-token" id="new-token" hidden></div>
 			<h3 class="section-title">Signed-in browsers</h3>
 			<div class="access-table-wrap"><table class="access-table" id="sessions-table"></table></div>

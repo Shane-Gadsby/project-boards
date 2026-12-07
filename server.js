@@ -1233,10 +1233,89 @@ function needAccount(who) {
 	}
 }
 
+// A token made with scopes (lib/auth.js) is for a process: a git hook, CI, a cron script. It may read (GET), and write
+// one kind of thing (tasks, handoffs, docs) in the projects it is limited to; everything else (project settings, rules,
+// ingest keys, messages, making tokens) is refused with a message that says which scope was missing. Tokens without
+// scopes (pb login, and all made before scopes) skip this entirely.
+function scopeGate(who, method, parts) {
+	if (!who || who.kind !== 'token' || !who.scopes) {
+		return;
+	}
+	const [top, a, slug, b] = parts;
+	const read = method === 'GET' || method === 'HEAD';
+	const mine = `this token ("${who.name}") only has the scopes ${who.scopes.join(', ')}${who.onlyProject ? ` and only for project ${who.onlyProject}` : ''}`;
+	const refuse = (needs) => httpError(403, `${mine}; ${method} /${parts.join('/')} needs ${needs}. Ask the user for a token with that scope (pb token new --scope ...)`);
+	const inProject = (s) => {
+		if (who.onlyProject && s !== who.onlyProject) {
+			throw httpError(403, `${mine}; ${s} is another project`);
+		}
+	};
+	if (top === 'media') {
+		inProject(parts[1]);
+		return;
+	}
+	if (top !== 'api') {
+		return;
+	}
+	// Public or answered by their own checks (the auth routes want a session or a full token anyway).
+	if (['health', 'pb', 'shared', 'ingest', 'auth', 'status-of'].includes(a)) {
+		return;
+	}
+	if (a !== 'projects') {
+		if (read && who.scopes.includes('read')) {
+			return;
+		}
+		throw refuse(read ? 'the "read" scope' : 'a full token (made by pb login)');
+	}
+	if (!slug) {
+		if (read && who.scopes.includes('read')) {
+			return;
+		}
+		throw refuse(read ? 'the "read" scope' : 'a full token (made by pb login)');
+	}
+	inProject(slug);
+	const area = ['tasks', 'handoffs', 'docs'].includes(b) ? b : '';
+	if (read) {
+		if (!who.scopes.includes('read') && !(area && who.scopes.includes(area))) {
+			throw refuse(`the "read" scope${area ? ` or "${area}"` : ''}`);
+		}
+		return;
+	}
+	if (area) {
+		if (!who.scopes.includes(area)) {
+			throw refuse(`the "${area}" scope`);
+		}
+		return;
+	}
+	// Pictures for a hand-off, task or doc go up first as media: any write scope will do.
+	if (b === 'media' && who.scopes.some((x) => x !== 'read')) {
+		return;
+	}
+	throw refuse('a full token (made by pb login) or the user signed in');
+}
+
+// What goes in a log entry's "by": claude for a plain token, "claude (ci)" for a limited one, so a log says which
+// process wrote it. Other code only ever asks whether it is "user", so a longer name changes nothing there.
+function tokenActor(who) {
+	const name = String(who.name || '').replace(/[\u0000-\u001f()]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+	return name ? `claude (${name})` : 'claude';
+}
+
+// Making and revoking limited tokens: a signed-in browser, or a full token (pb login). Never a limited token, which would
+// let a process widen itself. With logins off nobody can hold either, and the routes refuse anyway.
+function needFull(who) {
+	if (!who) {
+		throw httpError(401, 'sign in on the board page, or run `pb login`, first');
+	}
+	if (who.kind === 'token' && who.scopes) {
+		throw httpError(403, 'this token has limited scopes and cannot manage tokens');
+	}
+}
+
 async function authRoute(req, res, url, method, who, [sub, arg, act]) {
 	if (sub === 'me' && method === 'GET') {
 		return send(res, 200, { mode: auth.mode(), passwordSet: auth.passwordSet(), pinned: !!process.env.PB_AUTH, signedIn: !!who,
-			kind: who ? who.kind : null, id: who ? who.id : null, name: who ? who.name : null, server: VERSION,
+			kind: who ? who.kind : null, id: who ? who.id : null, name: who ? who.name : null, scopes: who ? who.scopes || null : null, onlyProject: who ? who.onlyProject || '' : '', server: VERSION,
 			setPassword: `node ${CLIENT_ROOT}/bin/pb-admin set-password` });
 	}
 	if (sub === 'login' && method === 'POST') {
@@ -1264,14 +1343,23 @@ async function authRoute(req, res, url, method, who, [sub, arg, act]) {
 		return send(res, 200, auth.pollDevice(body.device_code));
 	}
 	if (sub === 'tokens' && !arg && method === 'GET') {
-		needSession(who);
+		needFull(who);
 		return send(res, 200, auth.listCredentials(who));
 	}
 	if (sub === 'tokens' && !arg && method === 'POST') {
-		needSession(who);
+		needFull(who);
 		auth.requireOn();
 		const body = await readBody(req);
-		return send(res, 201, auth.newToken({ name: body.name || 'token made on the page', client: 'manual', via: 'page', ip: auth.clientIp(req) }));
+		const scopes = [].concat(body.scopes || []).flatMap((x) => String(x).split(',')).map((x) => x.trim().toLowerCase()).filter(Boolean);
+		// A full token (pb login) may hand out narrower ones, for a hook or CI, but never a full one: that is the user's.
+		if (who.kind !== 'session' && (!scopes.length || scopes.includes('full'))) {
+			throw httpError(403, 'only a signed-in browser can make a token without scopes; give scopes (read, tasks, handoffs, docs)');
+		}
+		if (body.project !== undefined && body.project !== '' && !SLUG_RE.test(String(body.project))) {
+			throw httpError(400, 'project: a project slug');
+		}
+		return send(res, 201, auth.newToken({ name: body.name || 'token made on the page', client: 'manual', via: who.kind === 'session' ? 'page' : 'pb', ip: auth.clientIp(req),
+			scopes, onlyProject: body.project ? String(body.project) : '' }));
 	}
 	if (sub === 'tokens' && arg === 'self' && method === 'DELETE') {
 		if (!who || who.kind !== 'token') {
@@ -1280,8 +1368,8 @@ async function authRoute(req, res, url, method, who, [sub, arg, act]) {
 		return send(res, 200, auth.revoke(who.id));
 	}
 	if (sub === 'tokens' && arg && method === 'DELETE') {
-		needSession(who);
-		return send(res, 200, auth.revoke(arg));
+		needFull(who);
+		return send(res, 200, auth.revoke(arg, { onlyLimited: who.kind !== 'session' }));
 	}
 	if (sub === 'settings' && method === 'PATCH') {
 		needSession(who);
@@ -1344,7 +1432,10 @@ async function route(req, res) {
 		return;
 	}
 	// Once logins are required, only a signed-in browser is the user; before that the page's header says so.
-	const actor = authMode === 'required' ? (who && who.kind === 'session' ? 'user' : 'claude') : req.headers['x-pb-actor'] === 'user' ? 'user' : 'claude';
+	// A limited token is never the user, whatever header it sends, and its name goes in the logs.
+	const limited = !!(who && who.kind === 'token' && who.scopes);
+	const actor = limited ? tokenActor(who) : authMode === 'required' ? (who && who.kind === 'session' ? 'user' : 'claude') : req.headers['x-pb-actor'] === 'user' ? 'user' : 'claude';
+	scopeGate(who, method, parts);
 
 	if (parts[0] === 'api') {
 		const [, a, slug, b, id, c] = parts;
@@ -1476,7 +1567,7 @@ async function route(req, res) {
 		}
 		if (a === 'projects' && !slug) {
 			if (method === 'GET') {
-				return send(res, 200, [...projects.values()].map(projectSummary).sort((x, y) => x.name.localeCompare(y.name)));
+				return send(res, 200, [...projects.values()].filter((p) => !who || !who.onlyProject || p.meta.slug === who.onlyProject).map(projectSummary).sort((x, y) => x.name.localeCompare(y.name)));
 			}
 			if (method === 'POST') {
 				const body = await readBody(req);
