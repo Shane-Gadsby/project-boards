@@ -130,6 +130,11 @@ function setHash() {
 }
 
 async function selectProject(slug) {
+	// A settings form filled in for the project we are leaving must not be saved after the switch.
+	if ($('#settings').open) {
+		$('#settings').close();
+	}
+	settingsFor = null;
 	if (state.es) {
 		state.es.close();
 		state.es = null;
@@ -1125,10 +1130,17 @@ function closeDrawer() {
 // ---------------------------------------------------------------------------------------------------------------
 // Settings, adding projects and tasks
 
+// The project the settings form was filled in for, and what it held. Saving goes to that project, never to whichever
+// one is selected by then, and sends only what was edited.
+let settingsFor = null;
+let settingsBase = null;
+
 function openSettings() {
 	const p = state.project;
-	if (!p) {
-		return;
+	// state.slug moves on the moment another project is picked, but state.project only once it has loaded: in that
+	// gap the form would hold one project's values under the other's address.
+	if (!p || p.slug !== state.slug) {
+		return false;
 	}
 	const f = $('#settings-form');
 	f.name.value = p.name;
@@ -1141,18 +1153,40 @@ function openSettings() {
 	$('#onboard-url').textContent = `${location.origin}${BASE}/onboard/${p.slug}`;
 	$('#new-key').hidden = true; // a key shown earlier is not shown again
 	renderKeys().catch(() => {});
+	settingsFor = p.slug;
+	settingsBase = settingsValues(f);
 	$('#settings').showModal();
+	return true;
+}
+
+function settingsValues(f) {
+	return { name: f.name.value, path: f.path.value, description: f.description.value, maxSubagents: Number(f.maxSubagents.value), banner: f.banner.value };
 }
 
 async function saveSettings() {
 	const f = $('#settings-form');
+	const slug = settingsFor;
+	if (!slug || !settingsBase) {
+		throw new Error('The settings form is not open for a project: open it again.');
+	}
+	const now = settingsValues(f);
+	const body = { slug };
+	for (const k of Object.keys(now)) {
+		if (now[k] !== settingsBase[k]) {
+			body[k] = now[k];
+		}
+	}
 	const lanesText = f.lanes.value.split(',').map((s) => s.trim()).filter(Boolean);
-	const prev = (state.project.lanes || []).map((l) => l.name).join(',');
-	const body = { name: f.name.value, path: f.path.value, description: f.description.value, maxSubagents: Number(f.maxSubagents.value), banner: f.banner.value };
+	const known = state.slug === slug ? state.project : state.projects.find((p) => p.slug === slug);
+	const prev = ((known && known.lanes) || []).map((l) => l.name).join(',');
 	if (lanesText.join(',') !== prev) {
 		body.lanes = lanesText;
 	}
-	state.project = await api('PATCH', P(), body);
+	settingsFor = null;
+	const saved = await api('PATCH', `/api/projects/${encodeURIComponent(slug)}`, body);
+	if (state.slug === slug) {
+		state.project = saved;
+	}
 	await loadProjects();
 	renderAll();
 }
@@ -1210,7 +1244,9 @@ for (const b of $$('.tab')) {
 	});
 }
 $('#open-settings').addEventListener('click', () => {
-	openSettings();
+	if (!openSettings()) {
+		return; // the project is still loading
+	}
 	$('#danger-zone').hidden = state.slug === 'project-boards';
 	$('#archive-project').textContent = state.project.archived ? 'Restore project' : 'Archive project';
 });

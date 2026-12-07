@@ -1102,7 +1102,7 @@ function handoffLines(h) {
 		: `${h.answer ?? ''}${h.note ? ` | note: ${h.note}` : ''}`;
 	// In the inbox with nothing left in it: the user cleared the answer.
 	const withdrawn = h.state === 'answered' && h.kind !== 'message' && !ans.trim() && !(h.replyMedia || []).length;
-	out.push(`[${withdrawn ? 'withdrawn' : h.state || ''}] ${h.id} (${h.kind}${h.lane ? `, ${h.lane}` : ''}): ${h.title || h.question}`);
+	out.push(`[${withdrawn ? 'withdrawn' : h.state || ''}] ${h.id} (${h.kind}${h.lane ? `, ${h.lane}` : ''}${h.visible === false ? ', hidden' : ''}): ${h.title || h.question}`);
 	if (h.kind === 'message' && h.question) {
 		out.push(`    message: ${String(h.question).replace(/\n/g, '\n             ')}`);
 	}
@@ -1491,7 +1491,7 @@ async function main() {
 			return;
 		case 'projects':
 			for (const p of (await api('GET', '/api/projects')).filter((x) => o.all || !x.archived)) {
-				console.log(`${p.archived ? '[archived] ' : ''}${pad(p.slug, 22)} ${pad(p.name, 28)} subagents<=${p.maxSubagents}  todo ${p.counts.todo} active ${p.counts.active} done ${p.counts.done}  inbox ${p.counts.inbox}  ${p.path}`);
+				console.log(`${p.archived ? '[archived] ' : ''}${pad(p.slug, 22)} ${pad(p.name, 28)} subagents<=${p.maxSubagents}  todo ${p.counts.todo} active ${p.counts.active} done ${p.counts.done}  waiting ${p.counts.waiting}  inbox ${p.counts.inbox}  ${p.path}`);
 			}
 			return;
 		case 'archive':
@@ -1723,7 +1723,11 @@ async function main() {
 				console.log(JSON.stringify(hs, null, 2));
 			} else {
 				hs.forEach(printHandoff);
-				console.log(`(${hs.length} hand-offs)`);
+				// The board's Waiting count (and `pb projects`) leaves out info notes and hidden hand-offs, so a
+				// pending list can be longer than it: say how many of these are in it rather than leave two numbers.
+				const waiting = hs.filter((h) => h.state === 'pending' && h.visible !== false && h.kind !== 'info').length;
+				const pending = hs.filter((h) => h.state === 'pending').length;
+				console.log(`(${hs.length} hand-offs${pending ? `; ${pending} pending, ${waiting} of them waiting on the user: info notes and hidden ones are not counted as waiting` : ''})`);
 			}
 			return;
 		}
