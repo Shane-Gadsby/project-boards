@@ -40,6 +40,19 @@ check "pb use" "$PB" use "$BASE" --project demo
 cd sub
 check "tasks from a subfolder" "$PB" tasks
 has "the task is listed" "first task"
+# Waiting on a person, subtasks and links, search, stale, the short sheet.
+check "subtask" "$PB" add --title "second task" --state in-progress --parent 1
+check "wait on the user" "$PB" wait-on-user 2 "a check on a phone"
+check "waiting is its own column" sh -c "\"$PB\" tasks --status waiting | grep -q 'a check on a phone'"
+check "link" "$PB" link 1 2 --rel blocks
+check "children and links" sh -c "\"$PB\" task 1 | grep -q '\"children\"' && \"$PB\" task 1 | grep -q '\"related\"'"
+check "a loop is refused" sh -c "! \"$PB\" update 1 --parent 2"
+check "search" "$PB" search phone
+has "search finds the waiting note" "second task"
+check "stale" "$PB" stale --days 0
+has "stale lists it" "waiting on: a check on a phone"
+check "short sheet" "$PB" help --short
+has "short sheet has the commands" "pb wait-on-user"
 check "where" "$PB" where
 has "marker chosen" ".project-boards.json"
 cd ..
