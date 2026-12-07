@@ -548,9 +548,20 @@ function validateHandoff(rec) {
 		if (!Array.isArray(rec.media)) {
 			throw httpError(400, 'media must be an array of {url, kind, caption}');
 		}
-		rec.media = rec.media.map((m) => ({ url: String(m.url || ''), kind: m.kind === 'video' ? 'video' : 'image', caption: m.caption || '' }));
+		// Without an explicit kind, go by the file extension, so a video that was not marked by hand is not a broken image.
+		rec.media = rec.media.map((m) => {
+			const url = String(m.url || '');
+			const kind = m.kind ? (m.kind === 'video' ? 'video' : 'image') : /\.(mp4|webm|mov)(\?|#|$)/i.test(url) ? 'video' : 'image';
+			return { url, kind, caption: m.caption || '' };
+		});
 	}
 }
+
+// What a hand-off asks, as opposed to what was said back: changing any of this on one the user has already answered
+// would silently keep the old answer under the new question.
+const ASKED_FIELDS = ['kind', 'title', 'question', 'choices', 'steps'];
+// The user's side of a hand-off (and Claude's acknowledgement of it), which a reopen clears.
+const REPLY_FIELDS = ['answer', 'note', 'stepAnswers', 'replyMedia', 'answeredAt', 'userUpdatedAt', 'ackedAt', 'ackNote'];
 
 // Global rules 1 and 2: a look shows the user the thing itself. Imported history is exempt.
 function requireLookMedia(rec, actor) {
@@ -561,6 +572,21 @@ function requireLookMedia(rec, actor) {
 
 function slugify(text) {
 	return String(text || 'item').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'item';
+}
+
+// `done: true` on an import (or any non-user write): the hand-off is already answered and acted on, so it is history and
+// not pending. Stamps what is missing, so a file of old hand-offs does not need userUpdatedAt/ackedAt set by hand.
+function markDone(rec, body, actor) {
+	if (!body.done || actor === 'user') {
+		return;
+	}
+	const at = rec.answeredAt || rec.userUpdatedAt || rec.created || now();
+	rec.answeredAt = rec.answeredAt || at;
+	rec.userUpdatedAt = rec.userUpdatedAt || at;
+	// The acknowledgement must not be older than the answer, or it would still show as answered.
+	if (!rec.ackedAt || rec.ackedAt < rec.userUpdatedAt) {
+		rec.ackedAt = rec.userUpdatedAt;
+	}
 }
 
 function upsertHandoff(proj, body, actor) {
@@ -574,18 +600,38 @@ function upsertHandoff(proj, body, actor) {
 			throw httpError(409, `hand-off ${id} is at version ${existing.version}, not ${body.ifVersion}`);
 		}
 		const rec = { ...existing };
+		// `reopen` asks the question again: the old answer, step answers, reply media and acknowledgement go, so it is
+		// pending again (and visible, in case it was acknowledged with --hide).
+		if (body.reopen && actor !== 'user') {
+			for (const k of REPLY_FIELDS) {
+				delete rec[k];
+			}
+			rec.visible = true;
+		}
 		for (const k of HANDOFF_FIELDS) {
 			if (body[k] !== undefined) {
 				rec[k] = body[k];
 			}
 		}
 		// Imports may carry the user's earlier answer and Claude's acknowledgement.
-		for (const k of ['answer', 'note', 'stepAnswers', 'replyMedia', 'answeredAt', 'userUpdatedAt', 'ackedAt', 'ackNote']) {
-			if (body[k] !== undefined && actor !== 'user') {
-				rec[k] = body[k];
+		const carriesReply = actor !== 'user' && REPLY_FIELDS.some((k) => body[k] !== undefined);
+		if (carriesReply) {
+			for (const k of REPLY_FIELDS) {
+				if (body[k] !== undefined) {
+					rec[k] = body[k];
+				}
 			}
 		}
+		markDone(rec, body, actor);
 		validateHandoff(rec);
+		// Refuse to put a new question over an answer the user (or Claude's ack) already gave: the answer would stay, the
+		// new question would never reach the inbox, and nothing would say so. Not when the caller reopens, is the user
+		// (editing from the page), or sends the reply itself (history being imported).
+		const state = handoffState(existing);
+		if (actor !== 'user' && !body.reopen && !carriesReply && !body.done && (state !== 'pending' || hasAnswer(existing))
+			&& ASKED_FIELDS.some((k) => JSON.stringify(rec[k] ?? null) !== JSON.stringify(existing[k] ?? null))) {
+			throw httpError(409, `hand-off ${id} is already ${state}, so its question was not replaced and the new one would never reach the inbox. Use a new id, or send reopen: true (pb ask --reopen) to clear the old answer and ask again`);
+		}
 		requireLookMedia(rec, actor);
 		rec.updated = now();
 		rec.version = existing.version + 1;
@@ -608,11 +654,12 @@ function upsertHandoff(proj, body, actor) {
 			rec[k] = body[k];
 		}
 	}
-	for (const k of ['answer', 'note', 'stepAnswers', 'replyMedia', 'answeredAt', 'userUpdatedAt', 'ackedAt', 'ackNote', 'created']) {
+	for (const k of [...REPLY_FIELDS, 'created']) {
 		if (body[k] !== undefined) {
 			rec[k] = body[k];
 		}
 	}
+	markDone(rec, body, actor);
 	if (!rec.title && !rec.question) {
 		throw httpError(400, 'a hand-off needs a title or a question');
 	}
@@ -1597,7 +1644,9 @@ async function route(req, res) {
 					return send(res, 200, list);
 				}
 				if (!id && method === 'POST') {
-					return send(res, 201, upsertHandoff(proj, await readBody(req), actor));
+					// With its state, so a client can tell a hand-off that reached the inbox from one that kept an old answer.
+					const rec = upsertHandoff(proj, await readBody(req), actor);
+					return send(res, 201, { ...rec, state: handoffState(rec) });
 				}
 				if (id === 'import' && method === 'POST' && !c) {
 					const body = await readBody(req);
