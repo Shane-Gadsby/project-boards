@@ -2001,10 +2001,11 @@ async function openAccess() {
 	if (signedIn) {
 		const c = await api('GET', '/api/auth/tokens');
 		const when = (iso) => (iso ? ago(iso) : 'never');
-		$('#tokens-table').replaceChildren(headRow(['Name', 'Machine', 'Project', 'Last used', 'From', 'Made']),
-			...c.tokens.map((t) => credentialRow([t.name, t.machine, t.project, when(t.lastUsed), t.lastIp, `${when(t.created)}${t.via === 'page' ? ' (on the page)' : ''}`], t, false)));
+		// Limited tokens (for a hook or CI) say what they may do; the rest are full, as pb login makes them.
+		$('#tokens-table').replaceChildren(headRow(['Name', 'Machine', 'Project', 'Access', 'Last used', 'From', 'Made']),
+			...c.tokens.map((t) => credentialRow([t.name, t.machine, t.onlyProject ? `only ${t.onlyProject}` : t.project, t.scopes ? t.scopes.join(', ') : 'full', when(t.lastUsed), t.lastIp, `${when(t.created)}${t.via === 'page' ? ' (on the page)' : ''}`], t, false)));
 		if (!c.tokens.length) {
-			$('#tokens-table').append(el('<tr><td colspan="7" class="none">No apps signed in yet.</td></tr>'));
+			$('#tokens-table').append(el('<tr><td colspan="8" class="none">No apps signed in yet.</td></tr>'));
 		}
 		$('#sessions-table').replaceChildren(headRow(['Browser', 'Last used', 'From', 'Signed in']),
 			...c.sessions.map((s) => credentialRow([`${s.current ? 'this browser: ' : ''}${(s.agent || '').replace(/^Mozilla\/5\.0 /, '').slice(0, 70)}`, when(s.lastUsed), s.lastIp, when(s.created)], s, s.current)));
@@ -2030,9 +2031,29 @@ $('#access-form').mode.addEventListener('change', async (e) => {
 		e.target.value = state.me.mode;
 	}
 });
+$('#token-access').addEventListener('change', () => {
+	const limited = $('#token-access').value === 'limited';
+	$('#token-scopes').hidden = !limited;
+	$('#token-project').hidden = !limited;
+	$('#token-project').replaceChildren(el('<option value="">all projects</option>'), ...state.projects.filter((p) => !p.archived).map((p) => {
+		const o = el('<option></option>');
+		o.value = p.slug;
+		o.textContent = `only ${p.slug}`;
+		return o;
+	}));
+});
 $('#make-token').addEventListener('click', async () => {
 	try {
-		const t = await api('POST', '/api/auth/tokens', { name: $('#token-name').value.trim() || undefined });
+		const body = { name: $('#token-name').value.trim() || undefined };
+		if ($('#token-access').value === 'limited') {
+			body.scopes = [...$('#token-scopes').querySelectorAll('input:checked')].map((i) => i.value);
+			if (!body.scopes.length) {
+				alert('Tick at least one thing the token may do, or choose Full access.');
+				return;
+			}
+			body.project = $('#token-project').value || undefined;
+		}
+		const t = await api('POST', '/api/auth/tokens', body);
 		await openAccess();
 		const box = $('#new-token');
 		box.replaceChildren(el('<div>Copy it now; it is not shown again. Use it as <code>PB_TOKEN</code> for pb, or the header <code>Authorization: Bearer &lt;token&gt;</code>.</div>'),

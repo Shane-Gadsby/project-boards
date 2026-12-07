@@ -122,6 +122,11 @@ contains the current directory.
   pb login [--name <n>] [--no-browser]   sign this machine in: opens a browser tab where the user approves it
   pb logout                         revoke this machine's token and forget it
   pb whoami                         who the server sees, and whether logins are required
+  pb tokens                         the tokens made for this server (never their secrets), with what each may do
+  pb token new --name <n> --scope read,tasks[,handoffs,docs] [--project <slug>]   a token for a process (git hook, CI):
+                                    printed once; give it to the process as PB_TOKEN. Without --project it works in
+                                    every project. Its changes show in logs as "claude (<n>)". Needs pb login (full).
+  pb token revoke <id>              stop a token working (only limited ones from here; the page revokes any)
   pb version [--local]              this pb's version, and whether the server has a newer one
   pb self-update [--check] [--yes]  check GitHub releases and, if the user agrees, install a newer pb
   pb upgrade [--force]              install the server's pb over this one (checked against its sha256)
@@ -451,7 +456,47 @@ async function whoami() {
 	const me = await api('GET', '/api/auth/me');
 	const cred = credentials();
 	const line = me.signedIn ? `signed in: ${me.kind} "${me.name}" (${me.id})` : `not signed in${cred ? ` (a token is saved in ${cred.source} but the server does not accept it: pb login)` : ' (pb login)'}`;
-	console.log(`${line}\nserver ${BASE} (${me.server}); logins ${me.mode}${me.mode === 'required' ? '' : me.mode === 'optional' ? ' (not required yet)' : ' (turned off)'}`);
+	const limits = me.scopes ? `\nlimited token: ${me.scopes.join(', ')}${me.onlyProject ? `, only project ${me.onlyProject}` : ', every project'}; its changes are logged as "claude (${me.name})"` : '';
+	console.log(`${line}${limits}\nserver ${BASE} (${me.server}); logins ${me.mode}${me.mode === 'required' ? '' : me.mode === 'optional' ? ' (not required yet)' : ' (turned off)'}`);
+}
+
+// pb tokens / pb token new|revoke: tokens for processes. A full login (pb login) makes limited ones; they can do only
+// what their scopes say, so a leaked hook token cannot touch settings, rules or answers.
+async function tokensCommand(o) {
+	const r = await api('GET', '/api/auth/tokens');
+	if (o.json) {
+		console.log(JSON.stringify(r.tokens, null, 2));
+		return;
+	}
+	for (const t of r.tokens) {
+		const what = t.scopes ? `${t.scopes.join(',')}${t.onlyProject ? ` in ${t.onlyProject}` : ''}` : 'full';
+		console.log(`${pad(t.id, 18)} ${pad(what, 28)} ${pad(t.lastUsed ? ago(t.lastUsed) : 'never used', 12)} ${t.name}${t.current ? ' (this one)' : ''}`);
+	}
+	console.log(`(${r.tokens.length} tokens; pb token new --name <n> --scope read,tasks makes a limited one)`);
+}
+
+async function tokenCommand(o) {
+	const [sub, id] = o._;
+	if (sub === 'new') {
+		const scope = [].concat(o.scope || o.scopes || []).filter((x) => typeof x === 'string').join(',');
+		if (!scope) {
+			die('pb token new --name <n> --scope read,tasks,handoffs,docs [--project <slug>]  (choose what the process may do; read alone is the safest)');
+		}
+		const body = { name: typeof o.name === 'string' ? o.name : '', scopes: scope };
+		if (typeof o.project === 'string') {
+			body.project = o.project;
+		}
+		const r = await api('POST', '/api/auth/tokens', body);
+		console.log(`${r.name} (${r.id}): ${r.scopes.join(', ')}${r.onlyProject ? `, only project ${r.onlyProject}` : ', every project'}\n\n  ${r.token}\n`);
+		console.log(`This is the only time the token is shown. Give it to the process as PB_TOKEN (a CI secret, never the repo);`);
+		console.log(`pb and curl then act as "claude (${r.name})", and the logs say so. Stop it with: pb token revoke ${r.id}`);
+		return;
+	}
+	if (sub === 'revoke' && id) {
+		console.log(JSON.stringify(await api('DELETE', `/api/auth/tokens/${enc(id)}`)));
+		return;
+	}
+	die('pb token new --name <n> --scope read,tasks,handoffs,docs [--project <slug>] | pb token revoke <id> | pb tokens');
 }
 
 // pb use <url>: write the project's marker file, in the one that already applies here or else in this directory.
@@ -1753,6 +1798,12 @@ async function main() {
 			return;
 		case 'whoami':
 			await whoami();
+			return;
+		case 'tokens':
+			await tokensCommand(o);
+			return;
+		case 'token':
+			await tokenCommand(o);
 			return;
 		case 'version':
 		case '--version':
