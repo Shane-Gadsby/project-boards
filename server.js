@@ -421,6 +421,9 @@ function nextTaskId(proj) {
 	return String(max + 1);
 }
 
+// What the state reads when the column is set by hand and the old state no longer fits it.
+const STATE_FOR_STATUS = { todo: 'open', active: 'in-progress', done: 'done' };
+
 function applyTaskFields(rec, body) {
 	for (const k of TASK_FIELDS) {
 		if (body[k] !== undefined) {
@@ -432,6 +435,11 @@ function applyTaskFields(rec, body) {
 			throw httpError(400, `status must be one of ${STATUSES.join(', ')}`);
 		}
 		rec.statusLocked = true;
+		// The column was chosen by hand, so the free-text state may still describe the old one ("open" on a done task).
+		// Unless the same request set the state too, bring it in line, keeping a state that already agrees.
+		if (body.state === undefined && deriveStatus(rec.state) !== rec.status) {
+			rec.state = STATE_FOR_STATUS[rec.status];
+		}
 	} else if (body.state !== undefined && !rec.statusLocked) {
 		rec.status = deriveStatus(rec.state);
 	}
@@ -1392,6 +1400,11 @@ async function route(req, res) {
 				}
 				if (method === 'PATCH') {
 					const body = await readBody(req);
+					// A form saved onto the wrong project once overwrote another project's settings: a body that says
+					// which project it is for must name the one in the address.
+					if (body.slug !== undefined && body.slug !== slug) {
+						throw httpError(409, `these settings are for "${body.slug}", not "${slug}": nothing was saved`);
+					}
 					const m = { ...proj.meta };
 					for (const k of ['name', 'path', 'description', 'banner']) {
 						if (body[k] !== undefined) {
