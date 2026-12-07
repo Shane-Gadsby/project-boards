@@ -138,8 +138,19 @@ contains the current directory.
   pb task <id>                      one task, with its body and log
   pb add --title <t> [--id <id>] [--state <s>] [--owner <o>] [--branch <b>] [--results <p>] [--body-file <f>] [--file <path>]
   pb update <id> [--state <s>] [--status todo|active|done] [--owner <o>] [--title <t>] [--branch <b>] [--note <text>] ...
+                                    --commit [sha] adds a log note with that commit's short hash and subject (default HEAD)
                                     add/update also take --tag <t> / --untag <t> (repeatable)
   pb import-md <dir> [--dry-run]    upsert every <id>-<slug>.md task file (State:/Owner:/Claimed:/Branch:/Results:/Needs:)
+  pb sync-md <dir> [--check] [--prefer board|file]
+                                    keep the task files and the board in step both ways: State:/Owner:/Claimed:/Needs:/Branch:/
+                                    Results: that changed on one side are carried across; where both changed it reports a
+                                    conflict and touches neither (--prefer picks a winner). --check only lists the drift
+                                    (exit 1 if any). Remembers the last sync in <dir>/.pb-sync.json (import-md writes it too)
+  pb export-md <dir> [--check]      only the board -> files half of sync-md: writes board changes into the files
+  pb git-hook install [--pattern <re>]   add a git post-commit hook to this repo: a commit whose message says "Board: 132"
+                                    (or "task 132") puts a note with the short hash and subject on that task. Never slows or
+                                    fails a commit when the board is down. --pattern adds your own id regex (first group)
+  pb git-hook uninstall             take it out again
   pb import-json <file>             upsert tasks from [{id, title, state, ...}]
   pb rm <id>                        delete a task
 
@@ -195,7 +206,7 @@ Depending on other projects (no registration needed; see ${BASE}/deps):
 `;
 
 // Flags that never take a value, so "pb deps --strict engine/83" keeps the ref.
-const BOOLEAN_FLAGS = new Set(['json', 'strict', 'until-change', 'dry-run', 'clear', 'fresh', 'hide', 'all', 'local', 'force', 'no-browser', 'unseen', 'meta', 'check', 'yes', 'reopen']);
+const BOOLEAN_FLAGS = new Set(['json', 'strict', 'until-change', 'dry-run', 'clear', 'fresh', 'hide', 'all', 'local', 'force', 'no-browser', 'unseen', 'meta', 'check', 'yes', 'reopen', 'verbose']);
 
 function args(argv) {
 	const out = { _: [] };
@@ -1380,6 +1391,379 @@ function parseTaskFile(file) {
 	};
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Keeping task files and the board in step (pb sync-md, pb export-md).
+//
+// A file and a board task both carry the header fields below. pb import-md and pb sync-md leave a note of what the two
+// sides said at the last sync (<dir>/.pb-sync.json, small enough to commit), so a later run can tell which side moved.
+// A field that changed on one side only is carried across; one that changed on both is a conflict and is never guessed.
+
+const SYNC_FIELDS = ['state', 'owner', 'claimed', 'needs', 'branch', 'results'];
+const SYNC_FILE = '.pb-sync.json';
+const HEADER_RE = /^(State|Owner|Claimed|Needs|Branch|Results|Priority):/;
+
+function readSyncState(dir, slug) {
+	try {
+		const s = JSON.parse(fs.readFileSync(path.join(dir, SYNC_FILE), 'utf8'));
+		// Notes taken against another project's board say nothing about this one.
+		return s && s.project === slug && s.tasks && typeof s.tasks === 'object' ? s.tasks : {};
+	} catch {
+		return {};
+	}
+}
+
+// One task per line, ids in order: two people syncing the same folder then get a readable merge, not a wall of JSON.
+function writeSyncState(dir, slug, tasks) {
+	const rows = Object.keys(tasks).sort().map((id) => `\t\t${JSON.stringify(id)}: ${JSON.stringify({ version: tasks[id].version, fields: Object.fromEntries(SYNC_FIELDS.filter((k) => tasks[id].fields[k] !== undefined).map((k) => [k, tasks[id].fields[k]])) })}`);
+	fs.writeFileSync(path.join(dir, SYNC_FILE), `{\n\t"project": ${JSON.stringify(slug)},\n\t"tasks": {\n${rows.join(',\n')}${rows.length ? '\n' : ''}\t}\n}\n`);
+}
+
+// The synced fields of a task file as the board would read them (a file with no State: line is "open", as import-md has it).
+function fileFields(t) {
+	return Object.fromEntries(SYNC_FIELDS.map((k) => [k, String(t[k] || '')]));
+}
+
+function boardFields(t) {
+	return Object.fromEntries(SYNC_FIELDS.map((k) => [k, String(t[k] || (k === 'state' ? 'open' : ''))]));
+}
+
+// Rewrite the header lines of a task file for the fields in `changes`, leaving everything else byte for byte. The scan
+// stops where parseTaskFile's does, so a "State:" further down in the prose is never touched.
+function rewriteHeader(text, changes) {
+	const eol = text.includes('\r\n') ? '\r\n' : '\n';
+	const lines = text.split(/\r?\n/);
+	const at = {};
+	let title = -1;
+	let last = -1;
+	for (let i = 0; i < Math.min(lines.length, 40); i++) {
+		const l = lines[i];
+		if (title < 0 && /^#\s+/.test(l)) {
+			title = i;
+			continue;
+		}
+		const hm = HEADER_RE.exec(l);
+		if (hm) {
+			at[hm[1].toLowerCase()] = i;
+			last = i;
+		} else if (title >= 0 && l.trim() && last >= 0) {
+			break;
+		}
+	}
+	const label = (k) => k[0].toUpperCase() + k.slice(1);
+	const out = [];
+	const adds = SYNC_FIELDS.filter((k) => changes[k] !== undefined && at[k] === undefined && changes[k] !== '').map((k) => `${label(k)}: ${changes[k]}`);
+	// New lines go under the last header line, or else under the title, or else at the very top.
+	const anchor = last >= 0 ? last : title;
+	if (anchor < 0) {
+		out.push(...adds);
+	}
+	lines.forEach((l, i) => {
+		const k = Object.keys(at).find((x) => at[x] === i);
+		if (k && changes[k] !== undefined) {
+			// An empty value on the board means the line goes, as a missing line reads empty.
+			if (changes[k] !== '') {
+				out.push(`${label(k)}: ${changes[k]}`);
+			}
+		} else {
+			out.push(l);
+		}
+		if (i === anchor) {
+			out.push(...adds);
+		}
+	});
+	return out.join(eol);
+}
+
+// Compare each file with its board task. Returns one entry per id that needs saying something about.
+function planSync(files, board, snap, prefer) {
+	const plan = [];
+	for (const t of files) {
+		const b = board.get(t.id);
+		if (!b) {
+			plan.push({ id: t.id, file: t, create: true, toFile: {}, toBoard: {}, conflicts: [] });
+			continue;
+		}
+		const f = fileFields(t);
+		const g = boardFields(b);
+		const was = (snap[t.id] || {}).fields || {};
+		const item = { id: t.id, file: t, board: b, toFile: {}, toBoard: {}, conflicts: [], agreed: {} };
+		for (const k of SYNC_FIELDS) {
+			if (f[k] === g[k]) {
+				item.agreed[k] = f[k];
+			} else if (was[k] !== undefined && f[k] === was[k]) {
+				item.toFile[k] = g[k];
+			} else if (was[k] !== undefined && g[k] === was[k]) {
+				item.toBoard[k] = f[k];
+			} else if (prefer === 'board') {
+				item.toFile[k] = g[k];
+			} else if (prefer === 'file') {
+				item.toBoard[k] = f[k];
+			} else {
+				item.conflicts.push({ field: k, file: f[k], board: g[k], never: was[k] === undefined });
+			}
+		}
+		plan.push(item);
+	}
+	return plan;
+}
+
+// pb sync-md <dir> and pb export-md <dir>. export-md only writes board changes into the files; sync-md also sends file
+// edits to the board and creates the tasks that have no board entry yet. --check lists what differs and writes nothing.
+async function syncMd(o, exportOnly) {
+	const name = exportOnly ? 'export-md' : 'sync-md';
+	const dir = o._[0];
+	if (!dir) {
+		die(`pb ${name} <dir> [--check] [--prefer board|file]`);
+	}
+	if (o.prefer !== undefined && !['board', 'file'].includes(o.prefer)) {
+		die('--prefer takes board or file: which side wins where both changed');
+	}
+	const slug = await resolveProject(o);
+	const files = fs.readdirSync(dir).filter((f) => f.endsWith('.md') && !/^readme/i.test(f)).map((f) => parseTaskFile(path.join(dir, f))).filter(Boolean);
+	const board = new Map((await api('GET', `/api/projects/${enc(slug)}/tasks`)).map((t) => [t.id, t]));
+	const snap = readSyncState(dir, slug);
+	const plan = planSync(files, board, snap, o.prefer);
+	const check = !!o.check;
+	const next = { ...snap };
+	const say = [];
+	const n = { wrote: 0, pushed: 0, created: 0, conflicts: 0, pending: 0 };
+	for (const p of plan) {
+		const say1 = (field, text) => say.push(`  ${p.id}  ${field.padEnd(8)} ${text}`);
+		if (p.create) {
+			if (exportOnly || check) {
+				say1('(task)', `${path.basename(p.file.file)} is not on the board${exportOnly ? ': pb sync-md or pb import-md adds it' : ''}`);
+				n.pending += 1;
+				continue;
+			}
+			const t = await api('POST', `/api/projects/${enc(slug)}/tasks`, p.file);
+			next[p.id] = { version: t.version, fields: fileFields(p.file) };
+			say1('(task)', 'created on the board');
+			n.created += 1;
+			continue;
+		}
+		const was = (snap[p.id] || {}).fields || {};
+		// What both sides now agree on. A field left undone keeps its old note, so it shows up again next time.
+		const fields = { ...p.agreed };
+		const keep = (k) => {
+			if (was[k] !== undefined) {
+				fields[k] = was[k];
+			} else {
+				delete fields[k];
+			}
+		};
+		for (const c of p.conflicts) {
+			say1(c.field, `CONFLICT file ${JSON.stringify(c.file)}, board ${JSON.stringify(c.board)} ${c.never ? '(never synced and they differ)' : '(changed on both sides since the last sync)'}`);
+			n.conflicts += 1;
+			keep(c.field);
+		}
+		const toFile = Object.entries(p.toFile);
+		const toBoard = Object.entries(p.toBoard);
+		const sendBoard = !check && !exportOnly;
+		for (const [k, v] of toFile) {
+			say1(k, `board ${JSON.stringify(v)} -> file${check ? ' (not written: --check)' : ''}`);
+		}
+		for (const [k, v] of toBoard) {
+			say1(k, `file ${JSON.stringify(v)} -> board${check ? ' (not sent: --check)' : exportOnly ? ' (not sent: export-md only writes files, pb sync-md sends it)' : ''}`);
+		}
+		n.pending += toFile.length + toBoard.length;
+		if (check) {
+			continue;
+		}
+		let version = p.board.version;
+		if (toFile.length) {
+			fs.writeFileSync(p.file.file, rewriteHeader(fs.readFileSync(p.file.file, 'utf8'), p.toFile));
+			for (const [k, v] of toFile) {
+				fields[k] = v;
+			}
+			n.wrote += 1;
+		}
+		if (toBoard.length && sendBoard) {
+			const r = await request('PATCH', `/api/projects/${enc(slug)}/tasks/${enc(p.id)}`, { ...p.toBoard, ifVersion: p.board.version });
+			if (r.ok) {
+				version = r.data.version;
+				for (const [k, v] of toBoard) {
+					fields[k] = v;
+				}
+				n.pushed += 1;
+			} else {
+				say1('(task)', `the board refused the update (${r.data && r.data.error ? r.data.error : r.status}): run again`);
+				n.conflicts += 1;
+				toBoard.forEach(([k]) => keep(k));
+			}
+		} else {
+			toBoard.forEach(([k]) => keep(k));
+		}
+		next[p.id] = { version, fields };
+	}
+	for (const l of say) {
+		console.log(l);
+	}
+	if (!check && JSON.stringify(next) !== JSON.stringify(snap)) {
+		writeSyncState(dir, slug, next);
+	}
+	const bits = [`${files.length} files`];
+	if (check) {
+		bits.push(`${n.pending + n.conflicts} differ`, `${n.conflicts} conflicts`);
+	} else {
+		bits.push(`${n.wrote} written to files`, ...(exportOnly ? [] : [`${n.pushed} sent to the board`, `${n.created} created`]), `${n.conflicts} conflicts`);
+	}
+	console.log(`${name} ${dir}: ${bits.join(', ')}`);
+	if (n.conflicts || (check && n.pending)) {
+		// Nonzero so a script or a hook notices that the two sides still disagree.
+		process.exitCode = 1;
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Commits that name a task put a note on it (pb git-hook install, pb update <id> --commit [sha]).
+
+// Hash, subject and full message of a commit, or null when git cannot say.
+function commitInfo(rev) {
+	try {
+		const [hash, subject, ...rest] = execFileSync('git', ['log', '-1', '--format=%h%x00%s%x00%B', rev], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\0');
+		return { hash, subject, message: rest.join('\0') };
+	} catch {
+		return null;
+	}
+}
+
+function commitNoteText(c) {
+	return `commit ${c.hash}: ${c.subject.slice(0, 160)}`;
+}
+
+// Task ids a commit message names: a "Board: 132" trailer (several allowed: "Board: 132, 140"), "task 42" or "task #42",
+// or whatever a --pattern says (a regex whose first group is the id). A bare "#42" is not taken by default: it is as
+// likely an issue number. Ids always carry a digit, so "the task list" names nothing.
+function commitTaskIds(message, pattern) {
+	const ids = new Set();
+	const take = (s) => {
+		const id = String(s || '').replace(/^#/, '').replace(/[.,;:]+$/, '');
+		if (/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) && /\d/.test(id)) {
+			ids.add(id);
+		}
+	};
+	for (const m of message.matchAll(/^Board:[ \t]*(.+)$/gim)) {
+		m[1].split(/[\s,]+/).forEach(take);
+	}
+	for (const m of message.matchAll(/\btask[ \t]+#?([A-Za-z0-9][A-Za-z0-9._-]*)/gi)) {
+		take(m[1]);
+	}
+	if (pattern) {
+		let re;
+		try {
+			re = new RegExp(pattern, 'gm');
+		} catch {
+			return [...ids];
+		}
+		for (const m of message.matchAll(re)) {
+			take(m[1]);
+		}
+	}
+	return [...ids];
+}
+
+// Run by the git hook after every commit. It must never hold a commit up or complain: the board being down, no project
+// here, or a task that does not exist all just end it quietly.
+async function gitHookRun(o) {
+	const realExit = process.exit;
+	process.exit = () => realExit(0);
+	if (!o.verbose) {
+		console.error = () => {};
+	}
+	// A server that accepts the connection and then sits there must not outlive the commit by long.
+	setTimeout(() => realExit(0), 5000).unref();
+	const c = commitInfo(typeof o.commit === 'string' ? o.commit : 'HEAD');
+	if (!c) {
+		return;
+	}
+	const ids = commitTaskIds(c.message, process.env.PB_GIT_PATTERN);
+	if (!ids.length) {
+		return;
+	}
+	const slug = await resolveProject(o);
+	for (const id of ids) {
+		const t = await request('GET', `/api/projects/${enc(slug)}/tasks/${enc(id)}`);
+		if (!t.ok) {
+			continue;
+		}
+		// An amended or re-run hook for the same commit adds nothing twice.
+		if ((t.data.log || []).some((l) => String(l.text).startsWith(`commit ${c.hash}:`))) {
+			continue;
+		}
+		const r = await request('PATCH', `/api/projects/${enc(slug)}/tasks/${enc(id)}`, { note: commitNoteText(c) });
+		if (r.ok) {
+			console.log(`pb: noted commit ${c.hash} on task ${id}`);
+		}
+	}
+}
+
+const GIT_HOOK_BEGIN = '# >>> pb git hook >>>';
+const GIT_HOOK_END = '# <<< pb git hook <<<';
+
+function gitHooksDir() {
+	try {
+		return path.resolve(execFileSync('git', ['rev-parse', '--git-path', 'hooks'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim());
+	} catch {
+		die('this folder is not in a git repository');
+	}
+}
+
+// Add (or take out) a post-commit hook that notes commits on the tasks they name. If a post-commit hook is already
+// there, pb's lines are added to it between markers and nothing else in it is touched.
+function gitHookInstall(o, remove) {
+	const file = path.join(gitHooksDir(), 'post-commit');
+	let text = '';
+	try {
+		text = fs.readFileSync(file, 'utf8');
+	} catch {
+		// none yet
+	}
+	const block = new RegExp(`\\n?${GIT_HOOK_BEGIN}[\\s\\S]*?${GIT_HOOK_END}\\n?`);
+	const rest = text.replace(block, '\n');
+	if (remove) {
+		if (!text.includes(GIT_HOOK_BEGIN)) {
+			console.log(`no pb git hook in ${file}`);
+			return;
+		}
+		if (/^(#!.*)?\s*$/.test(rest)) {
+			fs.rmSync(file);
+		} else {
+			fs.writeFileSync(file, rest.replace(/\n+$/, '\n'));
+		}
+		console.log(`removed the pb git hook from ${file}`);
+		return;
+	}
+	if (text && !/^#!.*\b(ba|z|da|k)?sh\b/.test(text)) {
+		die(`${file} is not a shell script, so pb cannot add to it: add \`pb git-hook run\` to it yourself`);
+	}
+	const sq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+	const me = path.resolve(process.argv[1]);
+	const pattern = typeof o.pattern === 'string' ? o.pattern : '';
+	if (pattern) {
+		try {
+			new RegExp(pattern);
+		} catch (e) {
+			die(`--pattern is not a regular expression: ${e.message}`);
+		}
+	}
+	// This pb first (the one that installed the hook, so it has git-hook run), the one on PATH if it has moved. In the
+	// background and with output thrown away: a slow or absent board must cost the commit nothing. The hash is taken now,
+	// as by the time a background run starts a quick next commit may have moved HEAD.
+	const lines = [
+		GIT_HOOK_BEGIN,
+		'# Added by pb git-hook install: puts a note on the board task a commit names ("Board: 132" in the message).',
+		'# Remove with pb git-hook uninstall.',
+		`C=$(git rev-parse HEAD 2>/dev/null)`,
+		`( ${pattern ? `PB_GIT_PATTERN=${sq(pattern)}; export PB_GIT_PATTERN; ` : ''}if [ -f ${sq(me)} ]; then node ${sq(me)} git-hook run --commit "$C"; elif command -v pb >/dev/null 2>&1; then pb git-hook run --commit "$C"; fi ) >/dev/null 2>&1 &`,
+		GIT_HOOK_END,
+	].join('\n');
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	const base = text ? rest.replace(/\n+$/, '\n') : '#!/bin/sh\n';
+	fs.writeFileSync(file, `${base}${base.endsWith('\n') ? '' : '\n'}${lines}\n`, { mode: 0o755 });
+	fs.chmodSync(file, 0o755);
+	console.log(`installed the pb git hook in ${file}: a commit message with "Board: <task id>" (or "task <id>") now puts a note with the commit on that task`);
+}
+
 function askYesNo(question) {
 	return new Promise((resolve) => {
 		const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -1616,6 +2000,13 @@ async function main() {
 			if (o['body-file']) {
 				body.body = fs.readFileSync(o['body-file'], 'utf8');
 			}
+			if (o.commit && cmd === 'update') {
+				const c = commitInfo(o.commit === true ? 'HEAD' : String(o.commit));
+				if (!c) {
+					die(`git cannot find the commit ${o.commit === true ? 'HEAD' : o.commit} here`);
+				}
+				body.note = [body.note, commitNoteText(c)].filter(Boolean).join('\n');
+			}
 			// --tag adds and --untag removes (both repeatable), so "pb update 83 --tag demo-app" keeps the other tags.
 			if (o.tag !== undefined || o.untag !== undefined) {
 				const current = cmd === 'update' && o._[0] ? (await api('GET', `/api/projects/${enc(slug)}/tasks/${enc(o._[0])}`)).tags || [] : [];
@@ -1655,8 +2046,31 @@ async function main() {
 			}
 			const r = await api('POST', `/api/projects/${enc(await resolveProject(o))}/tasks/import`, { tasks });
 			console.log(`import-md ${dir}: ${tasks.length} files -> created ${r.created}, updated ${r.updated}, unchanged ${r.unchanged}${r.errors.length ? `, errors ${JSON.stringify(r.errors)}` : ''}`);
+			// The board now says what the files say: note that as the starting point pb sync-md compares against.
+			const slug = await resolveProject(o);
+			const failed = new Set(r.errors.map((e) => String(e.id)));
+			const board = new Map((await api('GET', `/api/projects/${enc(slug)}/tasks`)).map((t) => [t.id, t]));
+			const next = readSyncState(dir, slug);
+			for (const t of tasks.filter((x) => !failed.has(x.id) && board.has(x.id))) {
+				next[t.id] = { version: board.get(t.id).version, fields: fileFields(t) };
+			}
+			writeSyncState(dir, slug, next);
 			return;
 		}
+		case 'sync-md':
+		case 'export-md':
+			await syncMd(o, cmd === 'export-md');
+			return;
+		case 'git-hook':
+			if (rest[0] === 'install' || rest[0] === 'uninstall') {
+				gitHookInstall(o, rest[0] === 'uninstall');
+				return;
+			}
+			if (rest[0] === 'run') {
+				await gitHookRun(o);
+				return;
+			}
+			die('pb git-hook install | uninstall');
 		case 'import-json': {
 			const data = JSON.parse(fs.readFileSync(o._[0], 'utf8'));
 			const r = await api('POST', `/api/projects/${enc(await resolveProject(o))}/tasks/import`, { tasks: Array.isArray(data) ? data : data.tasks });
