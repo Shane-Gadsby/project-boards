@@ -115,6 +115,8 @@ main { padding: 16px; max-width: 1500px; margin: 0 auto; }
 .tag { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 4px; background: #eef0f4; color: var(--muted); }
 .tag.default { background: var(--accent-soft); color: var(--accent); }
 .tag.needed { background: var(--warn-soft); color: var(--warn); }
+.tag.stale { background: var(--warn-soft); color: var(--bad); }
+.tag.claim { background: var(--accent-soft); color: var(--accent); }
 .status-line { font-size: 12px; color: var(--muted); margin-top: 6px; }
 .status-line.ok { color: var(--good); }
 .note { margin-top: 4px; }

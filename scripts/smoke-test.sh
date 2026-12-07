@@ -44,6 +44,23 @@ check "where" "$PB" where
 has "marker chosen" ".project-boards.json"
 cd ..
 
+# Leases and automations: a busy lane names its session, a claim is taken once, slots stop at the limit, an answer to a
+# linked hand-off lands in the task's log, and a webhook address must be http(s).
+check "set the sub-agent limit" "$PB" set --max-subagents 1
+check "busy names the session" "$PB" busy PC1 "GPU run" --ttl 30m --session smoke-a
+check "busy shows the holder" sh -c "$PB settings | grep -q '\"session\": \"smoke-a\"'"
+check "claim a task" "$PB" claim 1 --session smoke-a
+check "a second session cannot claim it" sh -c "! $PB claim 1 --session smoke-b"
+check "take the one slot" "$PB" slot take "sub" --session smoke-a
+check "no slot left" sh -c "! $PB slot take other --session smoke-b"
+check "release the slot" "$PB" slot release --session smoke-a
+check "ask linked to a task" "$PB" ask --id lq --title "Linked" --question "ok?" --choice yes --task 1
+check "the user answers" curl -fsS -X POST -H 'Content-Type: application/json' -H 'X-PB-Actor: user' -d '{"answer":"yes"}' "$BASE/api/projects/demo/handoffs/lq/answer"
+check "the answer is in the task log" sh -c "$PB task 1 | grep -q 'was answered: yes'"
+check "a webhook url is kept" "$PB" set --webhook http://127.0.0.1:9/hook
+check "only http(s) webhooks" sh -c "! $PB set --webhook file:///etc/passwd"
+check "webhooks can be cleared" "$PB" set --no-webhook
+
 # A newer pb, released with its server line empty like the real one.
 NEW=9.9.9
 mkdir -p "$WORK/rel"

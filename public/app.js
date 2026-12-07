@@ -37,6 +37,31 @@ function el(html) {
 	return t.content.firstElementChild;
 }
 
+// How long until a time ("25 min"), for leases that run out.
+function untilTime(iso) {
+	const s = Math.round((new Date(iso).getTime() - Date.now()) / 1000);
+	if (!iso || !Number.isFinite(s)) {
+		return '';
+	}
+	return s <= 0 ? 'now' : s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 129600 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} d`;
+}
+
+// A busy lane, slot or claim whose time has run out still comes in the data until the server's next sweep; do not show it.
+function leaseLive(item) {
+	return !!item && (!item.expires || new Date(item.expires).getTime() > Date.now());
+}
+
+// Quiet for too long, by the limits the server sends (events carry records, not the server's `stale` flag, so this is worked out here).
+function isStaleTask(t) {
+	const days = state.project && state.project.staleAfter ? state.project.staleAfter.taskDays : 7;
+	return t.status === 'active' && Date.now() - Date.parse(t.updated || 0) > days * 86400000;
+}
+
+function isStaleHandoff(h) {
+	const days = state.project && state.project.staleAfter ? state.project.staleAfter.handoffDays : 3;
+	return h.visible !== false && h.kind !== 'info' && handoffState(h) === 'pending' && Date.now() - Date.parse(h.updated || h.created || 0) > days * 86400000;
+}
+
 function ago(iso) {
 	if (!iso) {
 		return '';
@@ -453,7 +478,9 @@ function renderHeader() {
 	banner.hidden = !p.banner;
 	banner.textContent = p.banner || '';
 	const active = [...state.tasks.values()].filter((t) => t.status === 'active');
-	$('#agents').textContent = `Sub-agents: up to ${p.maxSubagents}  |  ${active.length} being worked on`;
+	const slots = Object.values(p.slots || {}).filter(leaseLive);
+	$('#agents').textContent = `Sub-agents: up to ${p.maxSubagents}  |  ${active.length} being worked on${slots.length ? `  |  ${slots.length} slot${slots.length === 1 ? '' : 's'} taken` : ''}`;
+	$('#agents').title = slots.map((x) => `${x.session || '?'}${x.label ? `: ${x.label}` : ''} (runs out in ${untilTime(x.expires)})`).join('\n');
 	document.body.classList.toggle('archived', !!p.archived);
 	$('#archived-banner').hidden = !p.archived;
 }
@@ -571,7 +598,7 @@ function renderHandoffs() {
 	const wrap = $('#waiting');
 	const ls = lanes();
 	const groups = ls.length ? [...ls.map((l) => ({ id: l.id, name: l.name })), { id: '', name: 'Shared' }] : [{ id: '', name: '' }];
-	const busy = state.project.busy || {};
+	const busy = Object.fromEntries(Object.entries(state.project.busy || {}).filter(([, b]) => leaseLive(b)));
 	const laneNodes = groups.map((g) => {
 		const items = waiting.filter((h) => (ls.length ? (h.lane || '') === g.id || (!g.id && !ls.some((l) => l.id === h.lane)) : true));
 		if (ls.length && !g.id && items.length === 0 && !busy.all) {
@@ -584,9 +611,10 @@ function renderHandoffs() {
 		const b = busy[g.id] || (g.id === '' ? busy.all : null);
 		const bn = $('.busy', lane);
 		bn.hidden = !b;
-		bn.textContent = b ? `Claude is using this: ${b.text}${b.since ? ` (since ${ago(b.since)})` : ''}. Please leave it alone.` : '';
+		const when = b ? [b.since ? `since ${ago(b.since)}` : '', b.expires ? `runs out in ${untilTime(b.expires)}` : ''].filter(Boolean).join(', ') : '';
+		bn.textContent = b ? `${b.session ? `Claude (${b.session})` : 'Claude'} is using this: ${b.text}${when ? ` (${when})` : ''}. Please leave it alone.` : '';
 		const cards = $('.cards', lane);
-		renderKeyed(cards, items, (h) => h.id, (h) => `${h.version}:${h.state}`, renderHandoffCard);
+		renderKeyed(cards, items, (h) => h.id, (h) => `${h.version}:${h.state}:${isStaleHandoff(h)}`, renderHandoffCard);
 		if (items.length === 0) {
 			cards.replaceChildren(el('<div class="none">Nothing waiting.</div>'));
 		}
@@ -632,7 +660,8 @@ function statusLine(h) {
 function renderHandoffCard(h) {
 	const n = el(`<article class="card ${h.state} ${h.kind === 'message' ? 'message' : ''}"></article>`);
 	const meta = [h.kind !== 'choice' ? `<span class="tag">${esc(h.kind)}</span>` : '', h.lane ? `<span class="tag">${esc((lanes().find((l) => l.id === h.lane) || {}).name || h.lane)}</span>` : '',
-		h.source ? `<span>${esc(h.source)}</span>` : '', `<span>${esc(ago(h.created))}</span>`].filter(Boolean).join('');
+		h.source ? `<span>${esc(h.source)}</span>` : '', `<span>${esc(ago(h.created))}</span>`,
+		h.task ? `<span class="tag">task #${esc(h.task)}</span>` : '', isStaleHandoff(h) ? `<span class="tag stale" title="Waiting on you since ${esc(ago(h.updated || h.created))}">stale</span>` : ''].filter(Boolean).join('');
 	const title = esc(h.title || (h.kind === 'message' ? 'Message' : h.question));
 	let html = `<h4><button type="button" class="collapse" aria-expanded="true" title="Collapse to the title"></button><span class="htitle">${title}</span>${h.kind === 'message' && h.question ? `<span class="hshort">${esc(h.question.split('\n').find((l) => l.trim()) || '')}</span>` : ''}</h4><div class="meta">${meta}</div>`;
 	if (h.question && h.title) {
@@ -1051,7 +1080,7 @@ function renderTasks() {
 				items = items.slice(0, limit);
 			}
 		}
-		renderKeyed($('.col-cards', col), items, (t) => String(t.id), (t) => `${t.version}:${neededBy(t).map((w) => w.from).join(',')}`, renderTaskCard);
+		renderKeyed($('.col-cards', col), items, (t) => String(t.id), (t) => `${t.version}:${neededBy(t).map((w) => w.from).join(',')}:${isStaleTask(t)}:${leaseLive(t.claim) ? t.claim.session : ''}`, renderTaskCard);
 		if (!items.length) {
 			$('.col-cards', col).replaceChildren(el('<div class="none">None.</div>'));
 		}
@@ -1067,9 +1096,11 @@ function renderTaskCard(t) {
 	// Finished work stays listed in the drawer; the card tag is for what someone is still waiting on.
 	const from = t.status === 'done' ? [] : [...new Set(neededBy(t).map((w) => w.from))];
 	const needed = from.length ? `<span class="tag needed" title="${esc(neededBy(t).map((w) => `${w.from}${w.why ? `: ${w.why}` : ''}`).join('\n'))}">needed by ${esc(from.join(', '))}</span>` : '';
+	const held = leaseLive(t.claim) ? `<span class="tag claim" title="Claimed by ${esc(t.claim.session)}, runs out in ${esc(untilTime(t.claim.expires))}">held by ${esc(t.claim.session)}</span>` : '';
+	const stale = isStaleTask(t) ? `<span class="tag stale" title="Active, but nothing has changed for ${esc(ago(t.updated))}">stale</span>` : '';
 	const n = el(`<div class="task" tabindex="0">
 		<div class="thead"><button type="button" class="collapse" aria-expanded="true" title="Collapse to the title"></button><span class="tid">#${esc(t.id)}</span><span class="ttitle">${esc(t.title)}</span></div>
-		<div class="tmeta"><span class="state" title="${esc(t.state)}">${esc(t.state || t.status)}</span>${t.owner ? `<span>${esc(t.owner)}</span>` : ''}<span>${esc(ago(t.updated))}</span>${needed}</div>
+		<div class="tmeta"><span class="state" title="${esc(t.state)}">${esc(t.state || t.status)}</span>${t.owner ? `<span>${esc(t.owner)}</span>` : ''}<span>${esc(ago(t.updated))}</span>${needed}${held}${stale}</div>
 	</div>`);
 	const key = `t:${t.id}`;
 	setCollapsed(n, isCollapsed(key));
@@ -1104,7 +1135,7 @@ async function openTask(id, refresh = false) {
 	}
 	const drawer = $('#drawer');
 	$('#drawer-title').textContent = `#${t.id} ${t.title}`;
-	const kv = [['Column', { todo: 'Not started', active: 'Being worked on', done: 'Complete' }[t.status]], ['State', t.state], ['Owner', t.owner], ['Claimed', t.claimed],
+	const kv = [['Column', { todo: 'Not started', active: 'Being worked on', done: 'Complete' }[t.status]], ['State', t.state], ['Owner', t.owner], ['Claimed', t.claimed], ['Held by', leaseLive(t.claim) ? `${t.claim.session} (runs out in ${untilTime(t.claim.expires)})` : ''],
 		['Branch', t.branch], ['Results', t.results], ['Needs', t.needs], ['Needed by', neededBy(t).map((w) => `${w.from}${w.until !== 'done' ? ` (until ${w.until})` : ''}${w.why ? `: ${w.why}` : ''} (checked ${ago(w.lastCheck)})`).join('\n')],
 		['File', t.file], ['Updated', t.updated ? `${new Date(t.updated).toLocaleString()} (${ago(t.updated)})` : '']]
 		.filter(([, v]) => v).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
