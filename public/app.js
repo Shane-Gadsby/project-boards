@@ -650,6 +650,7 @@ function renderHandoffCard(h) {
 		// Videos get wide columns (their controls disappear when narrow) and an Enlarge button; several videos also get
 		// a side-by-side comparison, since a click on a video belongs to its own controls.
 		const videos = h.media.filter((m) => m.url && mediaKind(m) === 'video').length;
+		const images = h.media.filter((m) => m.url && mediaKind(m) === 'image').length;
 		const figure = (m) => {
 			if (!m.url) {
 				return `<figure><div class="none">(media not available)</div>${m.caption ? `<figcaption>${esc(m.caption)}</figcaption>` : ''}</figure>`;
@@ -665,7 +666,7 @@ function renderHandoffCard(h) {
 			}
 			return `<figure><img src="${esc(mediaUrl(m.url))}" alt="${esc(m.caption)}" loading="lazy">${m.caption ? `<figcaption>${esc(m.caption)}</figcaption>` : ''}</figure>`;
 		};
-		html += `<div class="media${videos || h.media.some((m) => m.url && mediaKind(m) === 'audio') ? ' has-video' : ''}">${h.media.map(figure).join('')}${videos > 1 ? `<button type="button" class="compare">Compare the ${videos} videos side by side</button>` : ''}</div>`;
+		html += `<div class="media${videos || h.media.some((m) => m.url && mediaKind(m) === 'audio') ? ' has-video' : ''}">${h.media.map(figure).join('')}${videos > 1 ? `<button type="button" class="compare">Compare the ${videos} videos side by side</button>` : ''}${images > 1 ? `<button type="button" class="compare-img">Compare the ${images} images${images === 2 ? ' (side by side or with a slider)' : ' side by side'}</button>` : ''}</div>`;
 	}
 	if (h.trimmed) {
 		html += '<button type="button" class="untrim">Some of this was too long to load with the board: show all of it</button>';
@@ -2501,6 +2502,129 @@ function openVideos(list) {
 	$('.lb-close', bar).addEventListener('click', closeLightbox);
 }
 
+// Two or more images of one hand-off next to each other, large. Scroll zooms and dragging moves all of them together, so
+// the same spot stays under the pointer in each; two images can also be laid over one another with a slider, which shows
+// a small change (a shadow, a shifted edge) far better than looking from one to the other.
+function openImageCompare(list) {
+	const z = { s: 1, x: 0, y: 0 };
+	let mode = 'side';
+	let split = 50;
+	const lb = $('#lightbox');
+	const stage = el('<div class="lb-compare"></div>');
+	const bar = el(`<div class="lb-bar">${list.length === 2 ? '<button type="button" class="lb-mode" data-mode="side">Side by side</button><button type="button" class="lb-mode" data-mode="slider">Slider</button>' : ''}<button type="button" class="lb-reset">Reset zoom</button><button type="button" class="lb-close">Close (Esc)</button></div>`);
+	const imgs = () => $$('.cmp-view img', stage);
+	const apply = () => {
+		for (const img of imgs()) {
+			img.style.transform = z.s === 1 ? '' : `translate(${z.x}px, ${z.y}px) scale(${z.s})`;
+		}
+		for (const v of $$('.cmp-view', stage)) {
+			v.classList.toggle('zoomed', z.s !== 1);
+		}
+	};
+	const setSplit = (v) => {
+		split = Math.min(100, Math.max(0, v));
+		const top = $('.cmp-layer.over', stage);
+		if (top) {
+			top.style.clipPath = `inset(0 0 0 ${split}%)`;
+			$('.cmp-handle', stage).style.left = `${split}%`;
+			$('.cmp-range', stage).value = split;
+		}
+	};
+	const wire = (view) => {
+		let drag = null;
+		view.addEventListener('wheel', (e) => {
+			e.preventDefault();
+			const box = view.getBoundingClientRect();
+			const px = e.clientX - box.left;
+			const py = e.clientY - box.top;
+			const s2 = Math.min(20, Math.max(1, z.s * Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015))));
+			if (s2 === 1) {
+				Object.assign(z, { s: 1, x: 0, y: 0 });
+			} else {
+				z.x = px - (px - z.x) * (s2 / z.s);
+				z.y = py - (py - z.y) * (s2 / z.s);
+				z.s = s2;
+			}
+			apply();
+		}, { passive: false });
+		view.addEventListener('pointerdown', (e) => {
+			if (z.s !== 1 && e.button === 0) {
+				drag = { x: e.clientX - z.x, y: e.clientY - z.y };
+				view.setPointerCapture(e.pointerId);
+			}
+		});
+		view.addEventListener('pointermove', (e) => {
+			if (drag) {
+				z.x = e.clientX - drag.x;
+				z.y = e.clientY - drag.y;
+				apply();
+			}
+		});
+		view.addEventListener('pointerup', () => {
+			drag = null;
+		});
+		view.addEventListener('dblclick', () => {
+			Object.assign(z, { s: 1, x: 0, y: 0 });
+			apply();
+		});
+	};
+	const draw = () => {
+		stage.replaceChildren();
+		if (mode === 'slider') {
+			stage.className = 'lb-compare slider';
+			const [a, b] = list;
+			const view = el(`<div class="cmp-view"><div class="cmp-layer"><img src="${esc(a.src)}" alt="${esc(a.caption)}" draggable="false"></div><div class="cmp-layer over"><img src="${esc(b.src)}" alt="${esc(b.caption)}" draggable="false"></div><div class="cmp-handle" title="Drag to compare"></div><span class="cmp-tag left">${esc(a.caption)}</span><span class="cmp-tag right">${esc(b.caption)}</span></div>`);
+			const range = el('<input type="range" class="cmp-range" min="0" max="100" step="0.5" aria-label="Where the two images meet">');
+			stage.append(view, range);
+			wire(view);
+			range.addEventListener('input', () => setSplit(Number(range.value)));
+			// Dragging the divider itself; the view's own drag (pan) is for when zoomed in and starts elsewhere.
+			$('.cmp-handle', view).addEventListener('pointerdown', (e) => {
+				e.stopPropagation();
+				const move = (ev) => {
+					const box = view.getBoundingClientRect();
+					setSplit(((ev.clientX - box.left) / box.width) * 100);
+				};
+				const up = () => {
+					window.removeEventListener('pointermove', move);
+					window.removeEventListener('pointerup', up);
+				};
+				window.addEventListener('pointermove', move);
+				window.addEventListener('pointerup', up);
+				e.preventDefault();
+			});
+			setSplit(split);
+		} else {
+			const cols = list.length <= 3 ? list.length : 2;
+			stage.className = 'lb-compare';
+			stage.style.cssText = `--cols: ${cols}; --rows: ${Math.ceil(list.length / cols)}`;
+			for (const it of list) {
+				const cell = el(`<figure class="cmp-cell"><div class="cmp-view"><img src="${esc(it.src)}" alt="${esc(it.caption)}" draggable="false"></div>${it.caption ? `<figcaption>${esc(it.caption)}</figcaption>` : ''}</figure>`);
+				wire($('.cmp-view', cell));
+				stage.append(cell);
+			}
+		}
+		for (const b of $$('.lb-mode', bar)) {
+			b.classList.toggle('primary', b.dataset.mode === mode);
+		}
+		apply();
+	};
+	for (const b of $$('.lb-mode', bar)) {
+		b.addEventListener('click', () => {
+			mode = b.dataset.mode;
+			draw();
+		});
+	}
+	$('.lb-reset', bar).addEventListener('click', () => {
+		Object.assign(z, { s: 1, x: 0, y: 0 });
+		apply();
+	});
+	$('.lb-close', bar).addEventListener('click', closeLightbox);
+	lb.replaceChildren(stage, bar);
+	lb.hidden = false;
+	draw();
+}
+
 // The images of one hand-off (its own and the ones in your reply), shown large one at a time: Previous/Next buttons
 // and the arrow keys move through them, wrapping round at either end.
 let gallery = null; // { items: [{src, caption}], i }
@@ -2611,6 +2735,12 @@ document.addEventListener('click', (e) => {
 		showGalleryImage();
 		return;
 	}
+	const cmpImg = e.target.closest('.media .compare-img');
+	if (cmpImg) {
+		const imgs = $$('figure:not(.vid):not(.aud) img', cmpImg.closest('.media'));
+		openImageCompare(imgs.map((x) => ({ src: x.src, caption: imageCaption(x) })));
+		return;
+	}
 	const unmute = e.target.closest('.media .unmute');
 	if (unmute) {
 		const v = $('video', unmute.closest('figure'));
@@ -2638,7 +2768,8 @@ document.addEventListener('volumechange', (e) => {
 	}
 }, true);
 $('#lightbox').addEventListener('click', (e) => {
-	if (e.target === e.currentTarget || e.target.tagName === 'IMG') {
+	// The compare view's images are for zooming and dragging, not for closing.
+	if (e.target === e.currentTarget || (e.target.tagName === 'IMG' && !e.target.closest('.lb-compare'))) {
 		closeLightbox();
 	}
 });
