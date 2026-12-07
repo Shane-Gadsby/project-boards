@@ -145,7 +145,11 @@ contains the current directory.
 
   pb ask --title <t> --question <q> [--kind choice|text|look|steps|info] [--choice "Label|detail"]...
          [--default <label>] [--context <text>] [--lane <lane>] [--media <file>]... [--step "do|expect"]... [--id <id>]
-  pb ask-json <file>                create/update hand-offs from a JSON object or array
+         [--reopen]                 an --id that is already answered is refused unless --reopen: it clears the old answer
+                                    and asks again (otherwise the new question would never reach the inbox)
+  pb ask-json <file>                create/update hand-offs from a JSON object or array; "media" entries may be
+                                    {"file": "shot.png"} (uploaded, video kind from .mp4/.webm/.mov), "reopen": true
+                                    works as --reopen, "done": true imports one as already answered and acted on
   pb handoffs [--state pending|answered|acted] [--json]
   pb inbox [--json]                 what the user answered or said that you have not acknowledged
   pb ack <id> [--note <text>] [--hide]   mark an answer as acted on (do this once you have recorded/acted on it)
@@ -191,7 +195,7 @@ Depending on other projects (no registration needed; see ${BASE}/deps):
 `;
 
 // Flags that never take a value, so "pb deps --strict engine/83" keeps the ref.
-const BOOLEAN_FLAGS = new Set(['json', 'strict', 'until-change', 'dry-run', 'clear', 'fresh', 'hide', 'all', 'local', 'force', 'no-browser', 'unseen', 'meta', 'check', 'yes']);
+const BOOLEAN_FLAGS = new Set(['json', 'strict', 'until-change', 'dry-run', 'clear', 'fresh', 'hide', 'all', 'local', 'force', 'no-browser', 'unseen', 'meta', 'check', 'yes', 'reopen']);
 
 function args(argv) {
 	const out = { _: [] };
@@ -520,6 +524,28 @@ async function upgrade(o) {
 	}
 	replaceSelf(`.pb.upgrade.${process.pid}`, buf);
 	console.log(`pb ${VERSION} -> ${info.version} (${SELF})`);
+}
+
+// One media entry for a hand-off: a file path or {file, kind, caption} is uploaded; a URL (http(s) or /media/...) or an
+// {url, ...} entry is kept. Kind is video for .mp4/.webm/.mov unless the entry says otherwise, image for the rest.
+async function mediaEntry(slug, m, altDir) {
+	const e = typeof m === 'string' ? (/^(https?:|\/media\/)/.test(m) ? { url: m } : { file: m }) : { ...m };
+	if (e.file) {
+		let f = String(e.file);
+		if (!fs.existsSync(f) && altDir && fs.existsSync(path.resolve(altDir, f))) {
+			f = path.resolve(altDir, f);
+		}
+		if (!fs.existsSync(f)) {
+			die(`media file not found: ${e.file}`);
+		}
+		e.url = (await api('POST', `/api/projects/${enc(slug)}/media?name=${enc(path.basename(f))}`, fs.readFileSync(f), { raw: true, headers: { 'Content-Type': 'application/octet-stream' } })).url;
+		delete e.file;
+		e.kind = e.kind || (/\.(mp4|webm|mov)$/i.test(f) ? 'video' : 'image');
+	}
+	if (!e.kind && /\.(mp4|webm|mov)(\?|#|$)/i.test(String(e.url || ''))) {
+		e.kind = 'video';
+	}
+	return { ...e, kind: e.kind === 'video' ? 'video' : e.kind || 'image', caption: e.caption || '' };
 }
 
 function die(msg, code = 1) {
@@ -1664,8 +1690,7 @@ async function main() {
 			}
 			const media = [];
 			for (const f of list(o.media)) {
-				const url = /^(https?:|\/media\/)/.test(f) ? f : (await api('POST', `/api/projects/${enc(slug)}/media?name=${enc(path.basename(f))}`, fs.readFileSync(f), { raw: true, headers: { 'Content-Type': 'application/octet-stream' } })).url;
-				media.push({ url, kind: /\.(mp4|webm|mov)$/i.test(f) ? 'video' : 'image', caption: '' });
+				media.push(await mediaEntry(slug, f));
 			}
 			if (media.length) {
 				body.media = media;
@@ -1676,15 +1701,34 @@ async function main() {
 			if (body.kind === 'look' && !media.length) {
 				die('a look needs --media <screenshot or video> (global rules: screenshots for visual A/B, videos for anything over time)');
 			}
+			if (o.reopen) {
+				body.reopen = true;
+			}
 			const h = await api('POST', `/api/projects/${enc(slug)}/handoffs`, body);
-			console.log(`hand-off ${h.id} posted (${h.kind})`);
+			// The state says whether it reached the inbox: a reused id that kept an old answer would show as answered here.
+			console.log(`hand-off ${h.id} posted (${h.kind}, ${h.state || 'pending'})${o.reopen && body.id ? ', reopened' : ''}`);
 			return;
 		}
 		case 'ask-json': {
 			const slug = await resolveProject(o);
+			if (!o._[0]) {
+				die('pb ask-json <file>');
+			}
 			const data = JSON.parse(fs.readFileSync(o._[0], 'utf8'));
-			const r = await api('POST', `/api/projects/${enc(slug)}/handoffs/import`, { handoffs: Array.isArray(data) ? data : [data] });
+			const items = Array.isArray(data) ? data : [data];
+			// Media given as a file are uploaded here, the way pb ask --media does: the server only takes addresses.
+			// Relative paths are tried from where pb runs, then from the JSON file's folder.
+			for (const h of items) {
+				if (h && Array.isArray(h.media)) {
+					h.media = await Promise.all(h.media.map((m) => mediaEntry(slug, m, path.dirname(path.resolve(o._[0])))));
+				}
+			}
+			const r = await api('POST', `/api/projects/${enc(slug)}/handoffs/import`, { handoffs: items });
 			console.log(JSON.stringify(r));
+			// A refused item (a reused id that is already answered, with no reopen) must not pass as success.
+			if (r.errors && r.errors.length) {
+				die(`${r.errors.length} of ${items.length} hand-offs were not written (see errors above)`);
+			}
 			return;
 		}
 		case 'handoffs': {
