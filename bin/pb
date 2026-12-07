@@ -146,8 +146,16 @@ contains the current directory.
 
   pb ask --title <t> --question <q> [--kind choice|text|look|steps|info] [--choice "Label|detail"]...
          [--default <label>] [--context <text>] [--lane <lane>] [--media <file>]... [--step "do|expect"]... [--id <id>]
+         [--caption <text>]... [--variant "Label|caption|file"]... [--no-convert]
          [--reopen]                 an --id that is already answered is refused unless --reopen: it clears the old answer
                                     and asks again (otherwise the new question would never reach the inbox)
+  pb look "<title>" <file>[::caption]... [--question <q>] [--choice "Label|detail"]... [--default <label>]
+                                    a look in one call: uploads the files (a folder stands for its media), captions each
+                                    one, and adds "Looks right" (default) / "Change it" buttons unless you give --choice.
+                                    --variant "A|flat shading|a.png" adds a file with its caption and a "Pick A" button.
+                                    Video that browsers cannot play (.mov, .mkv, AV1, odd sizes) is converted to H.264
+                                    mp4 first when ffmpeg is installed; --no-convert uploads it as it is. On the board,
+                                    two or more images get "Compare side by side" (zoom in step) and two get a slider.
   pb ask-json <file>                create/update hand-offs from a JSON object or array; "media" entries may be
                                     {"file": "shot.png"} (uploaded, video kind from .mp4/.webm/.mov), "reopen": true
                                     works as --reopen, "done": true imports one as already answered and acted on
@@ -162,7 +170,7 @@ contains the current directory.
                                     PostToolUse and Stop hooks, as a bare "pb hook" that works on any machine with pb on
                                     its PATH, to .claude/settings.local.json; --user: ~/.claude/settings.json)
   pb hook uninstall [--user]        take them out again (also old entries that name a pb path)
-  pb upload <file>                  upload an image, video or audio file, prints the URL to use in --media / "media"
+  pb upload <file> [--no-convert]   upload an image, video or audio file, prints the URL to use in --media / "media"
   pb download <url> [--out <file>]  save a /media/... file (an image the user pasted into a message), prints its path
 
   pb format-request --project <slug> --name <format> --description <text> [--sample-file <f>]
@@ -209,7 +217,7 @@ Depending on other projects (no registration needed; see ${BASE}/deps):
 `;
 
 // Flags that never take a value, so "pb deps --strict engine/83" keeps the ref.
-const BOOLEAN_FLAGS = new Set(['json', 'strict', 'until-change', 'dry-run', 'clear', 'fresh', 'hide', 'all', 'local', 'force', 'no-browser', 'unseen', 'meta', 'toc', 'check', 'yes', 'reopen']);
+const BOOLEAN_FLAGS = new Set(['json', 'strict', 'until-change', 'dry-run', 'clear', 'fresh', 'hide', 'all', 'local', 'force', 'no-browser', 'unseen', 'meta', 'toc', 'check', 'yes', 'reopen', 'no-convert']);
 
 function args(argv) {
 	const out = { _: [] };
@@ -553,9 +561,93 @@ async function upgrade(o) {
 	console.log(`pb ${VERSION} -> ${info.version} (${SELF})`);
 }
 
+// Video the user's browser may not play: the page plays H.264 mp4 and VP8/VP9 webm. Chrome screencasts come out AV1,
+// recorders make .mov and .mkv, and odd frame sizes or yuv444 make an "mp4" that shows nothing, so those are re-encoded
+// here, before upload, rather than leaving the user a black box.
+const WEB_VIDEO_SAFE_BITRATE = 12e6;
+// Containers no browser plays, so without ffmpeg there is nothing useful to upload.
+const UNPLAYABLE_EXT = /\.(mkv|avi|wmv|flv|mpg|mpeg|ts|3gp)$/i;
+
+function humanSize(n) {
+	return n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
+}
+
+function haveTool(cmd) {
+	try {
+		execFileSync(cmd, ['-version'], { stdio: 'ignore' });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+// Why a video file would not play for the user, or '' when it is fine as it is (or cannot be told).
+function videoProblem(f) {
+	let info;
+	try {
+		info = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,pix_fmt,width,height,bit_rate:format=bit_rate', '-of', 'json', f], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+	} catch {
+		return '';
+	}
+	const v = (info.streams || [])[0];
+	if (!v) {
+		return '';
+	}
+	const ext = path.extname(f).toLowerCase();
+	const bitrate = Number(v.bit_rate || (info.format || {}).bit_rate) || 0;
+	if (ext === '.webm' && /^vp[89]$/.test(v.codec_name) && v.width % 2 === 0 && v.height % 2 === 0) {
+		return '';
+	}
+	if (!['.mp4', '.m4v'].includes(ext)) {
+		return `a ${ext.slice(1) || 'video'} file`;
+	}
+	if (v.codec_name !== 'h264') {
+		return `${v.codec_name} video`;
+	}
+	if (v.pix_fmt !== 'yuv420p') {
+		return `${v.pix_fmt} colour`;
+	}
+	if (v.width % 2 || v.height % 2) {
+		return 'an odd frame size';
+	}
+	return bitrate > WEB_VIDEO_SAFE_BITRATE ? `a very high bitrate (${(bitrate / 1e6).toFixed(0)} Mbit/s)` : '';
+}
+
+// The name and bytes to upload for a file. A video that would not play in the browser is converted to H.264 mp4 with
+// ffmpeg when it is there; when it is not, a format that surely cannot play is refused with the way out, and anything
+// else is sent as it is. --no-convert sends every file untouched.
+function uploadFile(f, o = {}) {
+	const plain = { name: path.basename(f), buf: null };
+	if (o['no-convert'] || mediaKind(f, null) !== 'video' && !UNPLAYABLE_EXT.test(f)) {
+		return { ...plain, buf: fs.readFileSync(f) };
+	}
+	if (!haveTool('ffmpeg') || !haveTool('ffprobe')) {
+		if (UNPLAYABLE_EXT.test(f)) {
+			die(`${plain.name} is a format browsers do not play, and ffmpeg is not installed here to convert it. Install ffmpeg (with ffprobe), or convert it to an H.264 mp4 yourself, or upload it as it is with --no-convert`);
+		}
+		return { ...plain, buf: fs.readFileSync(f) };
+	}
+	const why = videoProblem(f);
+	if (!why) {
+		return { ...plain, buf: fs.readFileSync(f) };
+	}
+	const out = path.join(os.tmpdir(), `pb-convert-${process.pid}-${crypto.randomBytes(4).toString('hex')}.mp4`);
+	try {
+		// Even sides and yuv420p are what every browser's H.264 decoder takes; faststart lets it play before it has all loaded.
+		execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', f, '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '23', '-preset', 'fast', '-c:a', 'aac', '-movflags', '+faststart', out], { stdio: ['ignore', 'ignore', 'pipe'] });
+		const buf = fs.readFileSync(out);
+		console.error(`pb: ${plain.name} was ${why}: converted to an H.264 mp4 (${humanSize(fs.statSync(f).size)} -> ${humanSize(buf.length)})`);
+		return { name: `${path.basename(f, path.extname(f))}.mp4`, buf };
+	} catch (err) {
+		return die(`ffmpeg could not convert ${plain.name} (${String(err.stderr || err.message).trim().split('\n').pop()}); fix the file, or upload it as it is with --no-convert`);
+	} finally {
+		fs.rmSync(out, { force: true });
+	}
+}
+
 // One media entry for a hand-off: a file path or {file, kind, caption} is uploaded; a URL (http(s) or /media/...) or an
 // {url, ...} entry is kept. Kind is video for .mp4/.webm/.mov unless the entry says otherwise, image for the rest.
-async function mediaEntry(slug, m, altDir) {
+async function mediaEntry(slug, m, altDir, o = {}) {
 	const e = typeof m === 'string' ? (/^(https?:|\/media\/)/.test(m) ? { url: m } : { file: m }) : { ...m };
 	if (e.file) {
 		let f = String(e.file);
@@ -565,10 +657,11 @@ async function mediaEntry(slug, m, altDir) {
 		if (!fs.existsSync(f)) {
 			die(`media file not found: ${e.file}`);
 		}
-		e.url = (await api('POST', `/api/projects/${enc(slug)}/media?name=${enc(path.basename(f))}`, fs.readFileSync(f), { raw: true, headers: { 'Content-Type': 'application/octet-stream' } })).url;
+		const up = uploadFile(f, o);
+		e.url = (await api('POST', `/api/projects/${enc(slug)}/media?name=${enc(up.name)}`, up.buf, { raw: true, headers: { 'Content-Type': 'application/octet-stream' } })).url;
 		delete e.file;
 		// From the name, then the file's first bytes (an MP3 without .mp3); the server also corrects it by extension.
-		e.kind = e.kind || mediaKind(f, fs.readFileSync(f));
+		e.kind = e.kind || mediaKind(up.name, up.buf);
 	}
 	if (!e.kind) {
 		e.kind = mediaKind(String(e.url || '').replace(/[?#].*$/, ''), null);
@@ -655,6 +748,54 @@ function mediaKind(name, buf) {
 
 function list(v) {
 	return v === undefined ? [] : [].concat(v);
+}
+
+const MEDIA_EXT = /\.(png|jpe?g|gif|webp|avif|bmp|svg|mp4|webm|mov|m4v|mkv|avi|mp3|ogg|oga|opus|wav|flac|m4a|aac)$/i;
+
+// "shot.png::After the fix" or "shot.png:After the fix" (a colon only counts when the part before it is a real file or
+// folder, so a Windows drive letter or a URL is not cut) becomes {m: "shot.png", caption: "After the fix"}.
+function splitCaption(spec) {
+	const s = String(spec);
+	const dbl = s.indexOf('::');
+	if (dbl > 0) {
+		return { m: s.slice(0, dbl), caption: s.slice(dbl + 2).trim() };
+	}
+	for (let k = s.indexOf(':'); k > 1; k = s.indexOf(':', k + 1)) {
+		if (s[k + 1] !== '/' && fs.existsSync(s.slice(0, k))) {
+			return { m: s.slice(0, k), caption: s.slice(k + 1).trim() };
+		}
+	}
+	return { m: s, caption: '' };
+}
+
+// Media given on the command line (--media, --caption, a look's file arguments) as entries pb can upload. A folder
+// stands for the media files in it, in name order, each captioned with its own name; --caption values go to the files
+// in order, for the ones that did not carry a caption of their own.
+function mediaSpecs(specs, captions) {
+	const out = [];
+	for (const spec of specs) {
+		const { m, caption } = splitCaption(spec);
+		if (!/^(https?:|\/media\/)/.test(m) && fs.existsSync(m) && fs.statSync(m).isDirectory()) {
+			const files = fs.readdirSync(m).filter((n) => MEDIA_EXT.test(n)).sort();
+			if (!files.length) {
+				die(`no images or videos in ${m}`);
+			}
+			files.forEach((n) => out.push({ m: path.join(m, n), caption: path.basename(n, path.extname(n)) }));
+		} else {
+			out.push({ m, caption });
+		}
+	}
+	list(captions).forEach((c, i) => {
+		if (out[i] && !out[i].caption) {
+			out[i].caption = String(c);
+		}
+	});
+	return out;
+}
+
+// Uploads the entries at once (the conversion of a video is the slow part and happens before its upload).
+function uploadSpecs(slug, specs, o) {
+	return Promise.all(specs.map((x) => mediaEntry(slug, { ...(/^(https?:|\/media\/)/.test(x.m) ? { url: x.m } : { file: x.m }), caption: x.caption }, undefined, o)));
 }
 
 function pad(s, n) {
@@ -1914,7 +2055,8 @@ async function main() {
 			if (!file) {
 				die('pb upload <file>');
 			}
-			const r = await api('POST', `/api/projects/${enc(await resolveProject(o))}/media?name=${enc(path.basename(file))}`, fs.readFileSync(file), { raw: true, headers: { 'Content-Type': 'application/octet-stream' } });
+			const up = uploadFile(file, o);
+			const r = await api('POST', `/api/projects/${enc(await resolveProject(o))}/media?name=${enc(up.name)}`, up.buf, { raw: true, headers: { 'Content-Type': 'application/octet-stream' } });
 			console.log(r.url);
 			return;
 		}
@@ -1937,8 +2079,18 @@ async function main() {
 			console.log(out);
 			return;
 		}
+		case 'look':
 		case 'ask': {
 			const slug = await resolveProject(o);
+			// pb look "<title>" a.png::Before b.png::After: the title and the files are the arguments, the rest is the same as ask.
+			if (cmd === 'look') {
+				if (!o._[0] || !o._[1] && !o.media && !o.variant) {
+					die('pb look "<title>" <file>[::caption]... [--question <q>] [--choice <label>]... [--default <label>] [--variant "Label|caption|file"]...');
+				}
+				o.title = o.title || o._[0];
+				o.media = list(o.media).concat(o._.slice(1));
+				o.kind = o.kind || 'look';
+			}
 			const body = { kind: typeof o.kind === 'string' ? o.kind : 'choice' };
 			for (const k of ['id', 'title', 'question', 'context', 'default', 'lane', 'source', 'ref']) {
 				if (typeof o[k] === 'string') {
@@ -1949,9 +2101,6 @@ async function main() {
 				const [label, ...d] = String(c).split('|');
 				return { label: label.trim(), detail: d.join('|').trim() };
 			});
-			if (choices.length) {
-				body.choices = choices;
-			}
 			const steps = list(o.step).map((s) => {
 				const [d, ...e] = String(s).split('|');
 				return { do: d.trim(), expect: e.join('|').trim() };
@@ -1962,10 +2111,17 @@ async function main() {
 					body.kind = 'steps';
 				}
 			}
-			const media = [];
-			for (const f of list(o.media)) {
-				media.push(await mediaEntry(slug, f));
-			}
+			// --variant "A|what it shows|a.png": one call that uploads the file, captions it and adds a "Pick A" button.
+			const specs = mediaSpecs(list(o.media), o.caption);
+			const variants = list(o.variant).map((v) => {
+				const [label, caption, ...f] = String(v).split('|');
+				if (!label.trim() || !f.length) {
+					die('--variant is "Label|caption|file", e.g. --variant "A|flat shading|./a.png"');
+				}
+				return { label: label.trim(), spec: { m: f.join('|').trim(), caption: caption.trim() || label.trim() } };
+			});
+			specs.push(...variants.map((v) => v.spec));
+			const media = await uploadSpecs(slug, specs, o);
 			if (media.length) {
 				body.media = media;
 				if (!o.kind) {
@@ -1974,6 +2130,18 @@ async function main() {
 			}
 			if (body.kind === 'look' && !media.length) {
 				die('a look needs --media <screenshot or video> (global rules: screenshots for visual A/B, videos for anything over time)');
+			}
+			// A look with no buttons of its own still needs an answer the session can act on.
+			if (body.kind === 'look' && !choices.length) {
+				if (variants.length) {
+					choices.push(...variants.map((v) => ({ label: `Pick ${v.label}`, detail: v.spec.caption === v.label ? '' : v.spec.caption })), { label: 'None of these, change it', detail: '' });
+				} else {
+					choices.push({ label: 'Looks right', detail: '' }, { label: 'Change it', detail: 'say what in the note' });
+					body.default = body.default || 'Looks right';
+				}
+			}
+			if (choices.length) {
+				body.choices = choices;
 			}
 			if (o.reopen) {
 				body.reopen = true;
@@ -1994,7 +2162,7 @@ async function main() {
 			// Relative paths are tried from where pb runs, then from the JSON file's folder.
 			for (const h of items) {
 				if (h && Array.isArray(h.media)) {
-					h.media = await Promise.all(h.media.map((m) => mediaEntry(slug, m, path.dirname(path.resolve(o._[0])))));
+					h.media = await Promise.all(h.media.map((m) => mediaEntry(slug, m, path.dirname(path.resolve(o._[0])), o)));
 				}
 			}
 			const r = await api('POST', `/api/projects/${enc(slug)}/handoffs/import`, { handoffs: items });
