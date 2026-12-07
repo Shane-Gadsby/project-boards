@@ -15,6 +15,10 @@ on its own.
 - `pb start`: login, settings, hand-over note, conventions, rules, inbox and active tasks with their next step, in one
   call; `pb hook install` adds a SessionStart hook that prints it. `pb handover "<text>"` leaves a note for the next
   session; tasks take `--next`. Project settings gain Conventions and a Hand-over note.
+- The first pb command after an upgrade puts the Claude Code hooks right by itself (once per version): hooks that
+  name a pb path become the bare `pb hook`, and an older start-of-session script that ran the board ritual is taken
+  out and renamed `<file>.replaced-by-pb`, so the brief does not come twice. The settings file is kept as
+  `<file>.before-pb-<version>`. When pb cannot write it, it says so and names `pb hook repair` for the user to allow.
 - `pb done <id> "why" [--commit] [--media]`, `pb log <id> "text"`, `pb next`, several ids in one `pb update`,
   `pb ack --all`, `pb ack <id> --to-task <task>` (the answer goes into the task's log, then it is acknowledged).
 - `pb tasks` lists what is left to do and counts the done ones (`--all`, `--grep`, `--tag`, `--owner`, `--since`,

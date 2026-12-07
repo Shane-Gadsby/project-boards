@@ -242,9 +242,13 @@ contains the current directory.
   --max-chars N (any command)       cut the output after N characters, saying so
   pb wait [--timeout <seconds>]     block until the user answers something (prints the inbox); default 600
   pb hook install [--user]          let Claude Code sessions hear about the user's answers while they work (adds
-                                    PostToolUse and Stop hooks, as a bare "pb hook" that works on any machine with pb on
+                                    SessionStart (the pb start brief), PostToolUse and Stop hooks, as a bare "pb hook" that works on any machine with pb on
                                     its PATH, to .claude/settings.local.json; --user: ~/.claude/settings.json)
   pb hook uninstall [--user]        take them out again (also old entries that name a pb path)
+  pb hook repair                    put stale hooks right: ones naming a pb path become the bare "pb hook", and an old
+                                    start-of-session script that ran the board ritual is taken out (renamed
+                                    <file>.replaced-by-pb) so the brief does not come twice. Each new pb version does
+                                    this by itself on its first command, keeping <settings>.before-pb-<version>
   pb upload <file> [--no-convert]   upload an image, video or audio file, prints the URL to use in --media / "media"
   pb download <url> [--out <file>]  save a /media/... file (an image the user pasted into a message), prints its path
 
@@ -1872,10 +1876,21 @@ function hookInstall(o, remove) {
 			die(`${file} is not valid JSON (${e.message}): fix it first`);
 		}
 	}
+	setPbHooks(settings, remove);
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
+	console.log(remove ? `removed the pb hook from ${file}` : `added the pb hook to ${file} (SessionStart, PostToolUse and Stop): sessions started from now on begin with the board's brief (pb start) and hear about the user's answers while they work`);
+	if (!remove && !pbOnPath()) {
+		console.error('pb: "pb" is not on this machine\'s PATH, so the hook will fail (silently, Claude never sees it). Put the folder holding pb on PATH, then check with: pb where');
+	}
+}
+
+// The pb entries of a settings object's hooks, put in (or taken out). Bare, never this copy's absolute path: a settings
+// file carried to another machine (sync, git) then still works, as pb is on every machine's PATH (Windows has pb.cmd
+// beside it; Git Bash runs the #! script). An old absolute-path entry is matched by isPbHook, so it is replaced rather
+// than kept beside the new one.
+function setPbHooks(settings, remove) {
 	settings.hooks = settings.hooks || {};
-	// Bare, never this copy's absolute path: a settings file carried to another machine (sync, git) then still works, as
-	// pb is on every machine's PATH (Windows has pb.cmd beside it; Git Bash runs the #! script). An old absolute-path
-	// entry is matched by isPbHook below, so it is replaced rather than kept beside this one.
 	const command = 'pb hook';
 	for (const ev of ['SessionStart', 'PostToolUse', 'Stop']) {
 		const groups = (settings.hooks[ev] || [])
@@ -1893,11 +1908,130 @@ function hookInstall(o, remove) {
 	if (!Object.keys(settings.hooks).length) {
 		delete settings.hooks;
 	}
-	fs.mkdirSync(path.dirname(file), { recursive: true });
-	fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
-	console.log(remove ? `removed the pb hook from ${file}` : `added the pb hook to ${file} (SessionStart, PostToolUse and Stop): sessions started from now on begin with the board's brief (pb start) and hear about the user's answers while they work`);
-	if (!remove && !pbOnPath()) {
-		console.error('pb: "pb" is not on this machine\'s PATH, so the hook will fail (silently, Claude never sees it). Put the folder holding pb on PATH, then check with: pb where');
+}
+
+// Once per pb version on each machine, on whatever command runs first: bring the Claude Code hooks up to date, so an
+// upgrade needs no "now run pb hook install". Two things go stale:
+//   - a pb hook that names a pb by its path (an older install, or a copy that has since moved): it is replaced by the
+//     bare `pb hook`, which runs whatever pb is on PATH, and which also brings the SessionStart brief (pb start);
+//   - a start-of-session script of the user's own that ran the board ritual (pb ensure / rules / inbox) before pb had
+//     a SessionStart hook: left in, the brief comes twice. Its entry is taken out and the script renamed (kept, not
+//     deleted, so nothing is lost: `<name>.replaced-by-pb`).
+// Only files that already have pb hooks or such a script are touched. When a file cannot be written (a sandbox, its
+// permissions), pb says what to run and that the user has to allow it, every time until it is done.
+function repairHooks({ force = false } = {}) {
+	const stamp = path.join(CONFIG_DIR, 'hooks-checked.json');
+	try {
+		if (!force && JSON.parse(fs.readFileSync(stamp, 'utf8')).version === VERSION) {
+			return;
+		}
+	} catch {
+		// not checked by this version yet
+	}
+	if (!pbOnPath()) {
+		if (force) {
+			console.error('pb: "pb" is not on this machine\'s PATH, so a bare `pb hook` could not run: nothing changed. Put the folder holding pb on PATH first (pb where)');
+		}
+		return;
+	}
+	const home = os.homedir();
+	const expand = (f) => f.replace(/^~(?=\/)/, home).replace(/^\$HOME(?=\/)|^\$\{HOME\}(?=\/)/, home);
+	const userFile = hookSettingsFile({ user: true });
+	const done = [];
+	const failed = [];
+	for (const file of [...new Set([hookSettingsFile({}), userFile])]) {
+		let settings;
+		try {
+			settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+		} catch {
+			continue;
+		}
+		const all = Object.values(settings.hooks || {}).flatMap((groups) => (groups || []).flatMap((g) => g.hooks || []));
+		const pinned = all.filter((x) => isPbHook(x.command) && String(x.command).trim() !== 'pb hook');
+		// An old ritual script: a SessionStart command that is a file whose text runs the board's inbox.
+		const rituals = [];
+		for (const g of (settings.hooks || {}).SessionStart || []) {
+			for (const x of g.hooks || []) {
+				const m = /^"?([^"\s]+)"?$/.exec(String(x.command || '').trim());
+				const f = m && expand(m[1]);
+				let text = '';
+				try {
+					text = f && !isPbHook(x.command) ? fs.readFileSync(f, 'utf8') : '';
+				} catch {
+					// not a readable file
+				}
+				if (/project-boards|\.project-boards\.json/.test(text) && /\binbox\b/.test(text)) {
+					rituals.push({ x, f });
+				}
+			}
+		}
+		const hasPb = all.some((x) => isPbHook(x.command));
+		const needsStart = hasPb && !((settings.hooks || {}).SessionStart || []).some((g) => (g.hooks || []).some((x) => isPbHook(x.command)));
+		if (!pinned.length && !rituals.length && !needsStart) {
+			continue;
+		}
+		const was = JSON.stringify(settings);
+		for (const { x } of rituals) {
+			settings.hooks.SessionStart = settings.hooks.SessionStart.map((g) => ({ ...g, hooks: (g.hooks || []).filter((y) => y !== x) })).filter((g) => g.hooks.length);
+		}
+		setPbHooks(settings, false);
+		if (JSON.stringify(settings) === was) {
+			continue;
+		}
+		const pinnedText = [...new Set(pinned.map((x) => x.command))].join(', ');
+		const ritualText = rituals.map((r) => r.f).join(', ');
+		const what = [
+			...(pinned.length ? [`the pb hooks ran ${pinnedText}; they now run the bare \`pb hook\``] : []),
+			...(rituals.length ? [`took out the old start-of-session script ${ritualText} (pb hook's SessionStart brief does the same, so the brief came twice)`] : []),
+			...(needsStart && !pinned.length && !rituals.length ? ['added the SessionStart brief (pb start)'] : []),
+		];
+		const backup = `${file}.before-pb-${VERSION}`;
+		try {
+			fs.copyFileSync(file, backup);
+			fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
+		} catch (e) {
+			try {
+				fs.unlinkSync(backup);
+			} catch {
+				// none was made
+			}
+			const needed = [
+				...(pinned.length ? [`its pb hooks run ${pinnedText}, which should be the bare \`pb hook\``] : []),
+				...(rituals.length ? [`the old start-of-session script ${ritualText} should come out (the brief comes twice)`] : []),
+				...(needsStart && !pinned.length && !rituals.length ? ['it has no SessionStart brief'] : []),
+			];
+			failed.push(`${file} (${e.code || e.message}): ${needed.join('; ')}`);
+			continue;
+		}
+		for (const r of rituals) {
+			try {
+				fs.renameSync(r.f, `${r.f}.replaced-by-pb`);
+				what.push(`renamed it to ${r.f}.replaced-by-pb`);
+			} catch {
+				// still out of the settings, so it no longer runs
+			}
+		}
+		done.push(`${file}: ${what.join('; ')} (the old file is kept as ${path.basename(file)}.before-pb-${VERSION})`);
+	}
+	for (const d of done) {
+		console.error(`pb ${VERSION} updated the Claude Code hooks in ${d}. New sessions pick this up; tell the user.`);
+	}
+	for (const f of failed) {
+		console.error(`pb ${VERSION}: the Claude Code hooks need updating, but pb could not write ${f}. The fix is \`pb hook repair\`. If you are Claude: ask the user for permission to run it (it edits their Claude Code settings, keeping a copy), or ask them to run it with \`! pb hook repair\`.`);
+	}
+	if (force && !done.length && !failed.length) {
+		console.log('the Claude Code hooks are already up to date');
+	}
+	if (failed.length && force) {
+		process.exitCode = 1;
+	}
+	if (!failed.length) {
+		try {
+			fs.mkdirSync(CONFIG_DIR, { recursive: true });
+			fs.writeFileSync(stamp, `${JSON.stringify({ version: VERSION, at: new Date().toISOString() })}\n`);
+		} catch {
+			// checked again next time
+		}
 	}
 }
 
@@ -2577,6 +2711,15 @@ async function syncMirror(slug, o) {
 async function main() {
 	const [cmd, ...rest] = process.argv.slice(2);
 	const o = args(rest);
+	// After an upgrade, the first command of any kind puts the Claude Code hooks right (stderr only, so a hook's JSON on
+	// stdout is untouched). Never let it stop the command itself.
+	if (!(cmd === 'hook' && ['install', 'uninstall', 'repair'].includes(rest[0]))) {
+		try {
+			repairHooks();
+		} catch {
+			// the command matters more
+		}
+	}
 	if (o['max-chars'] !== undefined) {
 		capOutput(Math.max(1, Number(o['max-chars']) || 4000));
 	}
@@ -3233,6 +3376,10 @@ async function main() {
 		case 'hook':
 			if (rest[0] === 'install' || rest[0] === 'uninstall') {
 				hookInstall(o, rest[0] === 'uninstall');
+				return;
+			}
+			if (rest[0] === 'repair') {
+				repairHooks({ force: true });
 				return;
 			}
 			// Run by the hook itself: never fail the session.

@@ -9,6 +9,9 @@ BASE="http://127.0.0.1:$PORT"
 PIDS=""
 trap 'kill $PIDS 2>/dev/null || true; rm -rf "$WORK"' EXIT
 export XDG_CONFIG_HOME="$WORK/config"
+# pb puts Claude Code hooks right by itself (~/.claude): never on the machine running the test.
+export HOME="$WORK/home"
+mkdir -p "$HOME"
 
 check() { # <what> <command...>
 	what=$1; shift
@@ -31,6 +34,13 @@ check "install" sh -c "curl -fsSL $BASE/install | sh -s -- $WORK/bin"
 PB="$WORK/bin/pb"
 check "windows installer" sh -c "curl -fsSL $BASE/install.ps1 | grep -qF \"\$Base = '$BASE'\""
 check "windows install command" sh -c "curl -fsSL $BASE/api/pb | grep -qF 'irm $BASE/install.ps1 | iex'"
+# Stale hooks from an older install: a pb named by its path, and an old start script that ran the board ritual.
+mkdir -p "$HOME/.claude/hooks"
+printf '#!/bin/sh\n# .project-boards.json\npb inbox\n' > "$HOME/.claude/hooks/pb-start.sh"
+printf '{"model":"x","hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"$HOME/.claude/hooks/pb-start.sh"}]}],"Stop":[{"hooks":[{"type":"command","command":"\\"/gone/pb\\" hook"}]}]}}' > "$HOME/.claude/settings.json"
+check "hook repair" env PATH="$WORK/bin:$PATH" "$PB" hook repair
+check "hooks run the bare pb hook" sh -c "grep -q '\"pb hook\"' \"$HOME/.claude/settings.json\" && ! grep -q '/gone/pb' \"$HOME/.claude/settings.json\" && ! grep -q 'pb-start.sh\"' \"$HOME/.claude/settings.json\""
+check "old start script set aside, settings kept" sh -c "test -f \"$HOME/.claude/hooks/pb-start.sh.replaced-by-pb\" && grep -q '\"model\": \"x\"' \"$HOME/.claude/settings.json\""
 mkdir -p "$WORK/repo/sub"; cd "$WORK/repo"
 check "stamped with its server" grep -q "^const DEFAULT_SERVER = '$BASE';" "$PB"
 check "ensure" "$PB" ensure
