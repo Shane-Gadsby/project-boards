@@ -140,12 +140,16 @@ contains the current directory.
   pb busy <lane|all> <text>         show "Claude is using this - leave it alone" on a lane; pb busy <lane> --clear
   pb agents                         maxSubagents and how many tasks are being worked on now
 
-  pb tasks [--status todo|active|done] [--wide] [--json]   ids are never cut; --wide shows each full state
-         [--archived | --q <text>]  done tasks untouched for 30 days are archived and left out of the list; --archived
-                                    lists them too, --q searches every task (id, title, summary, body, log)
+  pb tasks [--status todo|active|done] [--wide] [--json]   what is left to do (done ones only counted: --all lists them);
+         [--all] [--tag <t>] [--owner <o>] [--since <ISO time>] [--fields a,b] [--limit N] [--quiet: ids only]
+         [--archived | --grep <text>]  done tasks untouched for 30 days are archived and left out; --archived lists them
+                                    too, --grep (or --q) searches every task (id, title, summary, body, log)
   pb task <id> [--log-tail N] [--full] [--hidden]   one task as JSON: its summary first, then the body and log. With a
                                     summary set only the newest 10 log entries come (the summary stands in for the
                                     rest); --log-tail N picks how many, --full all of them, --hidden adds hidden ones
+  pb log <task> "<text>"            add a note to a task's log (what update --note does)
+  pb done <id>... ["<note>"] [--commit [sha]] [--media <file>]   close tasks, saying why, with the commit or a picture
+  pb next                           the task to pick up: active ones first (with their next step), then the oldest todo
   pb log edit <task> <entry> <text> | pb log hide|unhide|rm <task> <entry>
                                     tidy a task's log (entry ids are in pb task). Edit rewrites an entry (marked edited),
                                     hide keeps it but leaves it out of normal reads, rm deletes it. Each is an event.
@@ -176,14 +180,27 @@ contains the current directory.
   pb ask-json <file>                create/update hand-offs from a JSON object or array; "media" entries may be
                                     {"file": "shot.png"} (uploaded, video kind from .mp4/.webm/.mov), "reopen": true
                                     works as --reopen, "done": true imports one as already answered and acted on
-  pb handoffs [--state pending|answered|acted] [--json]
+  pb handoffs [--all | --state pending|answered|acted] [--json]   pending ones (with their age) unless asked
   pb start                          a session's whole start in one call: login, settings, hand-over note, conventions,
                                     rules, inbox, active tasks with their next step (the SessionStart hook prints it)
   pb handover "<text>" | --clear    the project's hand-over note: where you stopped and what is next (pb start shows it)
   pb handoffs withdraw <id>... [--note <text>]   withdraw hand-offs that no longer apply: unanswered ones are hidden and
          | --all-pending [--before <date>]       moved to the finished list (answered ones are skipped: pb ack those)
   pb inbox [--json]                 what the user answered or said that you have not acknowledged
-  pb ack <id> [--note <text>] [--hide]   mark an answer as acted on (do this once you have recorded/acted on it)
+  pb ack <id>... [--note <text>] [--hide] [--to-task <task>] | pb ack --all
+                                    mark answers as acted on. --to-task writes the answer into that task's log and acks
+                                    it in one step (all or nothing); --all acks the whole inbox
+
+  For scripts and long sessions:
+  pb changes [--since <seq>]        what changed on the board since a sequence number (JSON; seq is in the answer)
+  pb sync [--dir <d>]               keep a local copy of the board's tasks in <d>/.pb-mirror.json (default the current
+                                    folder), fetching only what changed since the last run; prints what changed
+  pb batch <file|->                 several changes in one request, all or nothing: a JSON array of ops, e.g.
+                                    [{"op":"task","id":"4","status":"done"},{"op":"note","id":"5","text":"..."},
+                                     {"op":"ack","id":"look-1"},{"op":"handoff",...},{"op":"busy","lane":"all","text":".."},
+                                     {"op":"doc","id":"spec",...}]; "ifVersion" on an op refuses it if the record moved
+  pb help <command> | pb help --json   one command's help, or every command as JSON
+  --max-chars N (any command)       cut the output after N characters, saying so
   pb wait [--timeout <seconds>]     block until the user answers something (prints the inbox); default 600
   pb hook install [--user]          let Claude Code sessions hear about the user's answers while they work (adds
                                     PostToolUse and Stop hooks, as a bare "pb hook" that works on any machine with pb on
@@ -238,7 +255,7 @@ Depending on other projects (no registration needed; see ${BASE}/deps):
 // Flags that never take a value, so "pb deps --strict engine/83" keeps the ref.
 // How many of a task's newest log entries `pb task` shows when the task has a summary.
 const TASK_LOG_TAIL = 10;
-const BOOLEAN_FLAGS = new Set(['all', 'all-pending', 'archived', 'check', 'clear', 'dry-run', 'force', 'fresh', 'full', 'hidden', 'hide', 'json', 'local', 'meta', 'no-browser', 'reopen', 'strict', 'toc', 'unseen', 'until-change', 'verbose', 'yes']);
+const BOOLEAN_FLAGS = new Set(['all', 'all-pending', 'quiet', 'archived', 'check', 'clear', 'dry-run', 'force', 'fresh', 'full', 'hidden', 'hide', 'json', 'local', 'meta', 'no-browser', 'reopen', 'strict', 'toc', 'unseen', 'until-change', 'verbose', 'yes']);
 
 function args(argv) {
 	const out = { _: [] };
@@ -1292,10 +1309,10 @@ function handoffLines(h) {
 	const out = [];
 	const ans = h.kind === 'steps'
 		? Object.entries(h.stepAnswers || {}).filter(([, s]) => s.state || s.note).map(([i, s]) => `step ${Number(i) + 1}: ${s.state || '-'}${s.note ? ` (${s.note})` : ''}`).join('; ')
-		: `${h.answer ?? ''}${h.note ? ` | note: ${h.note}` : ''}`;
+		: [h.answer, h.note ? `note: ${h.note}` : ''].filter((x) => x !== undefined && x !== null && String(x).trim()).join(' | ');
 	// In the inbox with nothing left in it: the user cleared the answer.
 	const withdrawn = h.state === 'answered' && h.kind !== 'message' && !ans.trim() && !(h.replyMedia || []).length;
-	out.push(`[${withdrawn || h.withdrawnAt ? 'withdrawn' : h.state || ''}] ${h.id} (${h.kind}${h.lane ? `, ${h.lane}` : ''}${h.visible === false ? ', hidden' : ''}): ${h.title || h.question}`);
+	out.push(`[${withdrawn || h.withdrawnAt ? 'withdrawn' : h.state || ''}] ${h.id} (${h.kind}${h.lane ? `, ${h.lane}` : ''}${h.visible === false ? ', hidden' : ''}${h.state === 'pending' && h.created ? `, asked ${ago(h.created)}` : ''}): ${h.title || h.question}`);
 	if (h.kind === 'message' && h.question) {
 		out.push(`    message: ${String(h.question).replace(/\n/g, '\n             ')}`);
 	}
@@ -2162,15 +2179,113 @@ async function selfUpdate(o) {
 	console.log(`pb ${VERSION} -> ${latest} (${SELF})`);
 }
 
+// The help as entries: each "  pb <name> ..." line and the indented lines under it.
+function helpEntries() {
+	const out = [];
+	for (const line of HELP.split('\n')) {
+		const m = /^  pb ([a-z][\w-]*)/.exec(line);
+		if (m) {
+			out.push({ command: m[1], text: [line.trim()] });
+		} else if (out.length && /^ {6,}\S/.test(line)) {
+			out[out.length - 1].text.push(line.trim());
+		} else if (out.length && !line.trim()) {
+			out.push({ command: null, text: [] });
+		}
+	}
+	return out.filter((e) => e.command);
+}
+
+function helpCommand(o) {
+	if (o.json) {
+		console.log(JSON.stringify(helpEntries().map((e) => ({ command: e.command, usage: e.text[0], help: e.text.join(' ') })), null, 2));
+		return;
+	}
+	const want = o._[0];
+	if (!want) {
+		console.log(HELP);
+		return;
+	}
+	const all = helpEntries();
+	const exact = all.filter((e) => e.command === want);
+	const hits = exact.length ? exact : all.filter((e) => e.text.join(' ').includes(`pb ${want}`));
+	if (!hits.length) {
+		die(`no command "${want}" (pb help lists them all)`);
+	}
+	console.log(hits.map((e) => e.text.join('\n    ')).join('\n'));
+}
+
+// --max-chars N on any command: stop printing after N characters, so a session does not swallow a huge answer.
+function capOutput(n) {
+	let left = n;
+	const write = process.stdout.write.bind(process.stdout);
+	process.stdout.write = (chunk, ...rest) => {
+		const s = String(chunk);
+		if (left <= 0) {
+			return true;
+		}
+		if (s.length > left) {
+			write(`${s.slice(0, left)}\n(cut at ${n} characters: --max-chars)\n`, ...rest);
+			left = 0;
+			return true;
+		}
+		left -= s.length;
+		return write(chunk, ...rest);
+	};
+}
+
+// pb sync: a local copy of the board's tasks, brought up to date from the change feed (or in full when too far behind).
+async function syncMirror(slug, o) {
+	const file = path.join(typeof o.dir === 'string' ? o.dir : process.cwd(), '.pb-mirror.json');
+	let m = null;
+	try {
+		m = JSON.parse(fs.readFileSync(file, 'utf8'));
+	} catch {}
+	const P = `/api/projects/${enc(slug)}`;
+	const changed = [];
+	if (m && m.slug === slug) {
+		const c = await api('GET', `${P}/changes?since=${m.seq}`);
+		if (!c.reset) {
+			for (const ch of c.changes) {
+				if (ch.type === 'task') {
+					if (ch.action === 'delete') {
+						delete m.tasks[ch.id];
+					} else if (ch.record) {
+						m.tasks[ch.id] = ch.record;
+					}
+					changed.push(`${ch.action} task ${ch.id}`);
+				} else if (ch.type === 'handoff') {
+					changed.push(`${ch.action} hand-off ${ch.id}`);
+				}
+			}
+			m.seq = c.seq;
+		} else {
+			m = null;
+		}
+	}
+	if (!m) {
+		const { seq } = await api('GET', `${P}/changes?since=0&slim=1`);
+		const tasks = await api('GET', `${P}/tasks?full=1&archived=1`);
+		m = { slug, seq, tasks: Object.fromEntries(tasks.map((t) => [t.id, t])) };
+		changed.push(`full copy: ${tasks.length} tasks`);
+	}
+	m.at = new Date().toISOString();
+	fs.writeFileSync(file, JSON.stringify(m));
+	console.log(changed.length ? [...new Set(changed)].join('\n') : 'nothing changed');
+	console.log(`(${file} at seq ${m.seq})`);
+}
+
 async function main() {
 	const [cmd, ...rest] = process.argv.slice(2);
 	const o = args(rest);
+	if (o['max-chars'] !== undefined) {
+		capOutput(Math.max(1, Number(o['max-chars']) || 4000));
+	}
 	switch (cmd) {
 		case undefined:
 		case 'help':
 		case '--help':
 		case '-h':
-			console.log(HELP);
+			helpCommand(o);
 			return;
 		case 'self-update':
 			await selfUpdate(o);
@@ -2282,21 +2397,42 @@ async function main() {
 		case 'tasks': {
 			const slug = await resolveProject(o);
 			const q = new URLSearchParams({ meta: '1' });
-			for (const k of ['status', 'q']) {
+			for (const k of ['status', 'q', 'fields', 'limit', 'since']) {
 				if (typeof o[k] === 'string') {
-					q.set(k, o[k]);
+					q.set(k === 'since' ? 'updatedSince' : k, o[k]);
 				}
+			}
+			if (typeof o.grep === 'string') {
+				q.set('q', o.grep);
 			}
 			if (o.archived) {
 				q.set('archived', '1');
 			}
-			const { tasks, archived } = await api('GET', `/api/projects/${enc(slug)}/tasks?${q}`);
+			let { tasks, archived } = await api('GET', `/api/projects/${enc(slug)}/tasks?${q}`);
+			for (const tag of list(o.tag).map(String)) {
+				tasks = tasks.filter((t) => (t.tags || []).includes(tag));
+			}
+			if (typeof o.owner === 'string') {
+				tasks = tasks.filter((t) => t.owner === o.owner);
+			}
+			// What is left to do, by default: finished tasks are most of a long-lived board and rarely wanted.
+			// --all (or --status done, or a search) brings them in.
+			const showDone = o.all || typeof o.status === 'string' || q.has('q') || o.archived;
+			const done = showDone ? 0 : tasks.filter((t) => t.status === 'done').length;
+			if (!showDone) {
+				tasks = tasks.filter((t) => t.status !== 'done');
+			}
 			if (o.json) {
 				console.log(JSON.stringify(tasks, null, 2));
+			} else if (o.quiet) {
+				tasks.forEach((t) => console.log(t.id));
 			} else {
 				printTasks(tasks, !!o.wide);
+				if (done) {
+					console.log(`(${done} done tasks not listed: --all)`);
+				}
 				if (archived) {
-					console.log(`(${archived} older done tasks are archived and not listed: pb tasks --archived, or --q <text> to search)`);
+					console.log(`(${archived} older done tasks are archived and not listed: pb tasks --archived, or --grep <text> to search)`);
 				}
 			}
 			return;
@@ -2327,6 +2463,12 @@ async function main() {
 		}
 		case 'log': {
 			const [sub, task, entry, ...words] = o._;
+			// pb log <task> "text": add a note (what update --note does), the everyday case.
+			if (sub && !['edit', 'hide', 'unhide', 'rm'].includes(sub) && task) {
+				const t = await api('PATCH', `/api/projects/${enc(await resolveProject(o))}/tasks/${enc(sub)}`, { note: o._.slice(1).join(' ') });
+				console.log(`ok ${t.id}: note added (v${t.version})`);
+				return;
+			}
 			if (!['edit', 'hide', 'unhide', 'rm'].includes(sub) || !task || !entry) {
 				die('pb log edit <task> <entry> <text> | pb log hide|unhide|rm <task> <entry>   (entry ids: pb task <id>)');
 			}
@@ -2344,10 +2486,21 @@ async function main() {
 			console.log(`${sub === 'edit' ? 'edited' : sub === 'hide' ? 'hid' : 'unhid'} log entry ${entry} of task ${task}`);
 			return;
 		}
+		case 'done':
 		case 'add':
 		case 'update': {
 			const slug = await resolveProject(o);
 			const body = {};
+			// pb done <id> ["note"] [--commit [sha]] [--media <file>]: close it, say why and attach the evidence, in one call.
+			if (cmd === 'done') {
+				o.status = 'done';
+				const words = o._.splice(1).join(' ');
+				o.note = [typeof o.note === 'string' ? o.note : '', words].filter(Boolean).join('\n') || undefined;
+				for (const f of list(o.media)) {
+					const m = await mediaEntry(slug, f);
+					o.note = [o.note, `${m.kind}: ${m.url}`].filter(Boolean).join('\n');
+				}
+			}
 			for (const k of ['title', 'state', 'status', 'owner', 'claimed', 'branch', 'results', 'needs', 'summary', 'priority', 'source', 'note', 'next']) {
 				if (typeof o[k] === 'string') {
 					body[k] = o[k];
@@ -2359,7 +2512,7 @@ async function main() {
 			if (o['body-file']) {
 				body.body = fs.readFileSync(o['body-file'], 'utf8');
 			}
-			if (o.commit && cmd === 'update') {
+			if (o.commit && cmd !== 'add') {
 				const c = commitInfo(o.commit === true ? 'HEAD' : String(o.commit));
 				if (!c) {
 					die(`git cannot find the commit ${o.commit === true ? 'HEAD' : o.commit} here`);
@@ -2379,12 +2532,14 @@ async function main() {
 				const t = await api('POST', `/api/projects/${enc(slug)}/tasks`, body);
 				console.log(`created task ${t.id} [${t.status}] ${t.title}`);
 			} else {
-				const id = o._[0];
-				if (!id) {
-					die('pb update <id> --state ...');
+				if (!o._.length) {
+					die(`pb ${cmd} <id> [<id>...] ${cmd === 'done' ? '["note"]' : '--state ...'}`);
 				}
-				const t = await api('PATCH', `/api/projects/${enc(slug)}/tasks/${enc(id)}`, body);
-				console.log(`task ${t.id} [${t.status}] ${t.state} ${t.owner ? `(${t.owner})` : ''}`);
+				// Several ids get the same change: pb update 4 5 6 --status done --note "shipped in 1.17".
+				for (const id of o._) {
+					const t = await api('PATCH', `/api/projects/${enc(slug)}/tasks/${enc(id)}`, body);
+					console.log(`ok ${t.id} -> ${t.status}${body.state !== undefined ? ` (${t.state})` : ''}${body.note ? ', note added' : ''}`);
+				}
 			}
 			return;
 		}
@@ -2547,8 +2702,9 @@ async function main() {
 				console.log(`withdrew ${r.withdrawn.length} hand-off${r.withdrawn.length === 1 ? '' : 's'}${r.withdrawn.length ? `: ${r.withdrawn.join(', ')}` : ''}`);
 				return;
 			}
-			const q = typeof o.state === 'string' ? `?state=${enc(o.state)}` : '';
-			const hs = await api('GET', `/api/projects/${enc(slug)}/handoffs${q}`);
+			// Pending ones by default (what the user still has to answer); --all for the history, --state for one kind.
+			const st = typeof o.state === 'string' ? o.state : o.all ? '' : 'pending';
+			const hs = await api('GET', `/api/projects/${enc(slug)}/handoffs${st ? `?state=${enc(st)}` : ''}`);
 			if (o.json) {
 				console.log(JSON.stringify(hs, null, 2));
 			} else {
@@ -2558,6 +2714,40 @@ async function main() {
 				const waiting = hs.filter((h) => h.state === 'pending' && h.visible !== false && h.kind !== 'info').length;
 				const pending = hs.filter((h) => h.state === 'pending').length;
 				console.log(`(${hs.length} hand-offs${pending ? `; ${pending} pending, ${waiting} of them waiting on the user: info notes and hidden ones are not counted as waiting` : ''})`);
+			}
+			return;
+		}
+		case 'changes': {
+			const since = typeof o.since === 'string' ? o.since : '0';
+			console.log(JSON.stringify(await api('GET', `/api/projects/${enc(await resolveProject(o))}/changes?since=${enc(since)}${o.full ? '' : '&slim=1'}`), null, 2));
+			return;
+		}
+		case 'sync':
+			await syncMirror(await resolveProject(o), o);
+			return;
+		case 'batch': {
+			const src = o._[0];
+			if (!src) {
+				die('pb batch <file|->   (a JSON array of ops, or {"ops": [...]}: pb help batch)');
+			}
+			const ops = JSON.parse(src === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(src, 'utf8'));
+			const r = await api('POST', `/api/projects/${enc(await resolveProject(o))}/batch`, Array.isArray(ops) ? { ops } : ops, { headers: { 'Idempotency-Key': crypto.randomUUID() } });
+			r.results.forEach((x) => console.log(`ok ${x.op} ${x.id ?? x.lane ?? ''}${x.version ? ` v${x.version}` : ''}`));
+			return;
+		}
+		case 'next': {
+			const slug = await resolveProject(o);
+			const tasks = await api('GET', `/api/projects/${enc(slug)}/tasks`);
+			const order = (t) => [t.status === 'active' ? 0 : 1, t.status === 'active' ? -(Date.parse(t.updated) || 0) : Date.parse(t.created) || 0];
+			const open = tasks.filter((t) => t.status !== 'done').sort((a, b) => order(a)[0] - order(b)[0] || order(a)[1] - order(b)[1]);
+			if (!open.length) {
+				console.log('nothing left to do on the board');
+				return;
+			}
+			const t = open[0];
+			console.log(`${t.status} ${t.id}: ${t.title}${t.state ? `\n  state: ${t.state}` : ''}${t.next ? `\n  next: ${t.next}` : ''}${t.owner ? `\n  owner: ${t.owner}` : ''}`);
+			if (open.length > 1) {
+				console.log(`(then ${open.slice(1, 4).map((x) => x.id).join(', ')}${open.length > 4 ? ', ...' : ''}: pb tasks)`);
 			}
 			return;
 		}
@@ -2607,7 +2797,25 @@ async function main() {
 			return;
 		case 'ack': {
 			const slug = await resolveProject(o);
-			for (const id of o._) {
+			const ids = o.all ? (await api('GET', `/api/projects/${enc(slug)}/inbox`)).map((h) => h.id) : o._;
+			if (!ids.length) {
+				die(o.all ? 'the inbox is empty' : 'pb ack <id>... [--note <text>] [--to-task <task>] [--hide] | pb ack --all');
+			}
+			// --to-task: the answer (and --note) go into that task's log and the hand-off is acknowledged, all or nothing,
+			// so the "record it on the board" step cannot be skipped.
+			if (typeof o['to-task'] === 'string') {
+				const ops = [];
+				for (const id of ids) {
+					const h = await api('GET', `/api/projects/${enc(slug)}/handoffs/${enc(id)}`);
+					const said = handoffLines(h).slice(1).map((l) => l.trim()).join('; ');
+					ops.push({ op: 'note', id: o['to-task'], text: `hand-off ${id} (${h.title || h.question}): ${said || 'no answer'}${typeof o.note === 'string' ? `\n${o.note}` : ''}` });
+					ops.push({ op: 'ack', id, note: typeof o.note === 'string' ? o.note : `recorded on task ${o['to-task']}`, hide: !!o.hide });
+				}
+				await api('POST', `/api/projects/${enc(slug)}/batch`, { ops }, { headers: { 'Idempotency-Key': crypto.randomUUID() } });
+				console.log(`acknowledged ${ids.join(', ')}; recorded on task ${o['to-task']}`);
+				return;
+			}
+			for (const id of ids) {
 				await api('POST', `/api/projects/${enc(slug)}/handoffs/${enc(id)}/ack`, { note: typeof o.note === 'string' ? o.note : '', hide: !!o.hide });
 				console.log(`acknowledged ${id}`);
 			}
