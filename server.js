@@ -1382,8 +1382,12 @@ async function route(req, res) {
 				}
 				return send(res, 200, deleteProject(proj));
 			}
-			// Archived means read-only, so a session still working in it finds out rather than losing its writes.
-			if (proj.meta.archived && method !== 'GET') {
+			// Archived means read-only, so a session still working in it finds out rather than losing its writes. The
+			// one exception is clearing out: ack and delete still work, or whatever landed on the board by
+			// mistake (before it was archived, or from a folder that resolved to it) could never be removed. Anyone signed
+			// in can already unarchive, delete and archive again, so holding these back would protect nothing.
+			const clearing = (method === 'DELETE' || (method === 'POST' && b === 'handoffs' && c === 'ack'));
+			if (proj.meta.archived && method !== 'GET' && !clearing) {
 				throw httpError(409, `project "${slug}" is archived: restore it on the board first`);
 			}
 			if (!b) {
