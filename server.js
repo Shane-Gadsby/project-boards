@@ -1162,7 +1162,8 @@ async function docsRoute(req, res, url, method, actor, who, proj, id, c) {
 	}
 	if (id && !c) {
 		if (method === 'GET') {
-			return send(res, 200, docs.atVersion(proj, id, url.searchParams.get('version')));
+			// ?section=<heading> answers with just that section, ?toc=1 with the headings and their sizes (markdown docs)
+			return send(res, 200, docs.slice(docs.atVersion(proj, id, url.searchParams.get('version')), { section: url.searchParams.get('section'), toc: url.searchParams.get('toc') === '1' }));
 		}
 		if (method === 'PUT' || method === 'PATCH') {
 			return send(res, 200, docs.upsert(proj, { ...(await readBody(req)), id }, actor, { create: method === 'PUT' }));
@@ -1172,7 +1173,7 @@ async function docsRoute(req, res, url, method, actor, who, proj, id, c) {
 		}
 	}
 	if (id && c === 'raw' && method === 'GET') {
-		return sendRaw(res, docs.atVersion(proj, id, url.searchParams.get('version')));
+		return sendRaw(res, docs.slice(docs.atVersion(proj, id, url.searchParams.get('version')), { section: url.searchParams.get('section') }));
 	}
 	if (id && c === 'history' && method === 'GET') {
 		return send(res, 200, docs.history(proj, id));

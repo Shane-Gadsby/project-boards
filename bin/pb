@@ -168,9 +168,18 @@ tab, editable there by the user, presentable at /d/<project>/<id>:
   pb docs [--tag <t>] [--unseen] [--json]   list them; --unseen: the ones the user edited that you have not read
   pb doc <id> [--version <n>] [--out <file>] [--meta]   print a doc (or save it); reading the latest marks the user's
                                     edit as read
+  pb doc <id> --toc                 markdown: the headings with line numbers and sizes, to find a section in a long doc
+  pb doc <id> --section "<heading>" markdown: print just that section (its heading line down to the next heading of the
+                                    same or a higher level, sub-headings included). Name it by its text, with marks
+                                    ("## Pricing") when the words repeat at two levels, or by line ("@12"). A missing or
+                                    ambiguous heading is an error. Does not mark the user's edit as read (read it whole)
   pb doc put <file|-> [--id <id>] [--title <t>] [--format markdown|html|svg|json|csv|code|text] [--language <l>]
          [--tag <t>]... [--summary <s>] [--note <what changed>] [--if-version <n>]
                                     create or update (id defaults to the file name; format from its extension)
+  pb doc put <file|-> --id <id> --section "<heading>" [--note <what changed>] [--if-version <n>]
+                                    replace only that section of a markdown doc, on the server, as a new version; the file
+                                    is the whole new section, heading line included (what --section printed, edited).
+                                    The rest of the doc is untouched, so a long doc is never sent or rewritten whole
   pb doc rm <id> | pb doc history <id> | pb doc url <id>
 
 Reports: what a build out in the world sent back (crashes, diagnostics, a tester's notes), on the board's Reports tab.
@@ -195,7 +204,7 @@ Depending on other projects (no registration needed; see ${BASE}/deps):
 `;
 
 // Flags that never take a value, so "pb deps --strict engine/83" keeps the ref.
-const BOOLEAN_FLAGS = new Set(['json', 'strict', 'until-change', 'dry-run', 'clear', 'fresh', 'hide', 'all', 'local', 'force', 'no-browser', 'unseen', 'meta', 'check', 'yes', 'reopen']);
+const BOOLEAN_FLAGS = new Set(['json', 'strict', 'until-change', 'dry-run', 'clear', 'fresh', 'hide', 'all', 'local', 'force', 'no-browser', 'unseen', 'meta', 'toc', 'check', 'yes', 'reopen']);
 
 function args(argv) {
 	const out = { _: [] };
@@ -823,6 +832,27 @@ async function docCommand(o) {
 		if (!id) {
 			die('reading stdin: give the doc an --id');
 		}
+		if (o.section !== undefined) {
+			// Replace one section of a markdown doc on the server (the file is the new section, heading line included, the
+			// same text `pb doc <id> --section` prints). The toc read is only for the version and the unread-edit note.
+			if (typeof o.section !== 'string' || !o.section.trim()) {
+				die('--section needs a heading: pb doc put <file|-> --id <id> --section "<heading>"');
+			}
+			const before = await request('GET', `${base}/${enc(id)}?toc=1`);
+			if (!before.ok) {
+				die(`GET ${base}/${id}: ${before.status} ${before.data && before.data.error}`, before.status === 401 ? 3 : 1);
+			}
+			const body = { content, section: o.section };
+			if (typeof o.note === 'string') {
+				body.note = o.note;
+			}
+			if (o['if-version'] !== undefined) {
+				body.ifVersion = Number(o['if-version']);
+			}
+			const d = await api('PUT', `${base}/${enc(id)}`, body);
+			console.log(`${d.version === before.data.version ? 'unchanged' : 'updated'} section "${o.section}" of doc ${d.id} v${d.version}: ${BASE}/d/${enc(slug)}/${enc(d.id)}`);
+			return;
+		}
 		const existing = await request('GET', `${base}/${enc(id)}`);
 		if (!existing.ok && existing.status !== 404) {
 			die(`GET ${base}/${id}: ${existing.status} ${existing.data && existing.data.error}`, existing.status === 401 ? 3 : 1);
@@ -879,11 +909,38 @@ async function docCommand(o) {
 	}
 	const id = sub;
 	if (!id) {
-		die('pb doc <id> | pb doc put <file> | pb doc rm|history|url <id> (pb docs lists them)');
+		die('pb doc <id> [--section <heading> | --toc] | pb doc put <file> | pb doc rm|history|url <id> (pb docs lists them)');
 	}
-	const v = o.version !== undefined ? `?version=${enc(o.version)}` : '';
-	const d = await api('GET', `${base}/${enc(id)}${v}`);
-	if (!d.old) {
+	const q = new URLSearchParams();
+	if (o.version !== undefined) {
+		q.set('version', String(o.version));
+	}
+	if (o.section !== undefined) {
+		if (typeof o.section !== 'string' || !o.section.trim()) {
+			die('--section needs a heading: pb doc <id> --section "<heading>" (--toc lists them)');
+		}
+		q.set('section', o.section);
+	} else if (o.toc) {
+		q.set('toc', '1');
+	}
+	const d = await api('GET', `${base}/${enc(id)}${q.toString() ? `?${q}` : ''}`);
+	if (d.partial) {
+		// Reading a slice is not reading the user's edit, so it leaves the doc unread; say so when that matters.
+		if (!d.old && d.userUpdatedAt && (!d.seenAt || d.userUpdatedAt > d.seenAt)) {
+			console.error(`pb: note: the user edited ${id} and you have not read it whole; pb doc ${id} reads it all and marks it read`);
+		}
+		if (d.toc) {
+			if (o.meta || o.json) {
+				console.log(JSON.stringify(d.toc, null, 2));
+				return;
+			}
+			for (const h of d.toc) {
+				console.log(`${pad(h.line, 6)} ${pad(`${h.size} B`, 9)} ${'  '.repeat(h.level - 1)}${'#'.repeat(h.level)} ${h.heading}`);
+			}
+			console.log(`(${d.toc.length} headings, doc ${d.size} B v${d.version})`);
+			return;
+		}
+	} else if (!d.old) {
 		await api('POST', `${base}/${enc(id)}/seen`);
 	}
 	if (o.meta) {
