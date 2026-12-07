@@ -19,6 +19,7 @@ const { upgradeText } = require('./lib/upgrade-guide');
 const { createUpdater } = require('./lib/updater');
 const { createDocs, RAW_TYPES, SANDBOX_CSP } = require('./lib/docs');
 const { createReports } = require('./lib/reports');
+const { createAutomations, cleanSession } = require('./lib/automations');
 const { whatsNewText } = require('./lib/whatsnew');
 const { deriveStatus, resolutionOf, firstWord, STATUSES } = require('./lib/status');
 const { searchBoard, staleBoard } = require('./lib/search');
@@ -212,6 +213,9 @@ function normalizeProject(p) {
 		conventions: p.conventions || '',
 		...(p.handover && p.handover.text ? { handover: p.handover } : {}),
 		busy: p.busy && typeof p.busy === 'object' ? p.busy : {},
+		// Sub-agent slots taken now (pb slot take), and URLs told about each event (pb set --webhook): see lib/automations.js.
+		...(p.slots && typeof p.slots === 'object' && Object.keys(p.slots).length ? { slots: p.slots } : {}),
+		...(Array.isArray(p.webhooks) && p.webhooks.length ? { webhooks: p.webhooks.filter((u) => typeof u === 'string') } : {}),
 		...(p.archived ? { archived: p.archived } : {}),
 		created: p.created || now(),
 		updated: p.updated || now(),
@@ -345,6 +349,7 @@ function logEvent(proj, ev) {
 		proj.recent.splice(0, proj.recent.length - CHANGES_KEPT);
 	}
 	broadcast(proj.meta.slug, line);
+	automations.fire(proj, line);
 	if (ev.actor === 'user') {
 		if (ev.type === 'handoff' && ev.action === 'answer') {
 			wakeAfterQuiet(proj);
@@ -354,6 +359,9 @@ function logEvent(proj, ev) {
 	}
 	return line;
 }
+
+// Leases, stale flags, answers into task logs and webhooks (lib/automations.js).
+const automations = createAutomations({ projects, now, saveProject, saveRecord, logEvent, handoffState: (h) => handoffState(h), httpError, ID_RE });
 
 // ---------------------------------------------------------------------------------------------------------------
 // Global rules: apply to every project; the user edits them on the page, every session reads them.
@@ -786,7 +794,7 @@ function upsertTask(proj, body, actor, { create = true, update = true } = {}) {
 // Hand-offs
 
 const HANDOFF_FIELDS = ['kind', 'title', 'question', 'context', 'choices', 'default', 'media', 'steps', 'lane', 'order',
-	'visible', 'source', 'ref', 'tags'];
+	'visible', 'source', 'ref', 'tags', 'task'];
 
 function validateHandoff(rec) {
 	if (!HANDOFF_KINDS.includes(rec.kind)) {
@@ -804,6 +812,7 @@ function validateHandoff(rec) {
 		}
 		rec.steps = rec.steps.map((s) => (typeof s === 'string' ? { do: s, expect: '' } : { do: String(s.do || ''), expect: String(s.expect || '') }));
 	}
+	automations.checkTaskRef(rec);
 	if (rec.media !== undefined) {
 		if (!Array.isArray(rec.media)) {
 			throw httpError(400, 'media must be an array of {url, kind, caption}');
@@ -1236,6 +1245,7 @@ function answerHandoff(proj, id, body) {
 	proj.handoffs.set(id, rec);
 	saveRecord(proj, 'handoffs', rec);
 	logEvent(proj, { type: 'handoff', action: 'answer', actor: 'user', id, record: rec });
+	automations.noteAnswerOnTask(proj, rec, existing);
 	return rec;
 }
 
@@ -1623,7 +1633,7 @@ function projectSummary(p) {
 			counts.waiting += 1;
 		}
 	}
-	return { ...p.meta, counts };
+	return { ...p.meta, counts, ...automations.summaryExtra(p) };
 }
 
 // The address the request came in on, so printed links work directly and through a TLS proxy (which sends
@@ -1930,6 +1940,8 @@ async function route(req, res) {
 	const limited = !!(who && who.kind === 'token' && who.scopes);
 	const actor = limited ? tokenActor(who) : authMode === 'required' ? (who && who.kind === 'session' ? 'user' : 'claude') : req.headers['x-pb-actor'] === 'user' ? 'user' : 'claude';
 	scopeGate(who, method, parts);
+	// Which session is calling (pb sends it): it holds leases, and any call from it renews them.
+	const session = cleanSession(req.headers['x-pb-session']);
 
 	if (parts[0] === 'api') {
 		const [, a, slug, b, id, c, d] = parts;
@@ -2082,6 +2094,7 @@ async function route(req, res) {
 		}
 		if (a === 'projects' && slug) {
 			const proj = getProject(slug);
+			automations.touchSession(proj, session);
 			if (b === 'archive' || b === 'unarchive') {
 				if (method !== 'POST' || id) {
 					throw httpError(404, `no route ${method} ${url.pathname}`);
@@ -2139,10 +2152,18 @@ async function route(req, res) {
 						m.busy = { ...m.busy };
 						for (const [lane, text] of Object.entries(body.busy || {})) {
 							if (text) {
-								m.busy[lane] = { text: String(text), since: now() };
+								m.busy[lane] = automations.busyEntry(text, body.busyTtlMin, session, m.busy[lane]);
 							} else {
 								delete m.busy[lane];
 							}
+						}
+					}
+					if (body.webhooks !== undefined) {
+						const urls = automations.normalizeWebhooks(body.webhooks || []);
+						if (urls.length) {
+							m.webhooks = urls;
+						} else {
+							delete m.webhooks;
 						}
 					}
 					m.updated = now();
@@ -2158,6 +2179,13 @@ async function route(req, res) {
 			}
 			if (b === 'stale' && method === 'GET') {
 				return send(res, 200, staleBoard(proj, url.searchParams.get('days') ?? 7, { handoffState }));
+			}
+			if (b === 'slots') {
+				const body = method === 'POST' ? await readBody(req) : {};
+				return send(res, method === 'POST' ? 201 : 200, automations.slotsRoute(proj, id, method, body, session, actor));
+			}
+			if (b === 'tasks' && id && c === 'claim') {
+				return send(res, 200, automations.claimRoute(proj, id, method, method === 'POST' ? await readBody(req) : { force: url.searchParams.get('force') === '1' }, session, actor));
 			}
 			if (b === 'tasks') {
 				if (!id && method === 'GET') {
@@ -2177,7 +2205,7 @@ async function route(req, res) {
 						list = list.filter((t) => !isArchived(t));
 					}
 					const needed = neededByMap(slug);
-					list = list.map((t) => (needed[t.id] ? { ...t, neededBy: needed[t.id] } : t));
+					list = list.map((t) => automations.flagTask(needed[t.id] ? { ...t, neededBy: needed[t.id] } : t));
 					const hdrs = {};
 					// q is done above (taskMatches), so listQuery only pages, filters by time and picks fields.
 					const rest = new URL(url);
@@ -2224,7 +2252,7 @@ async function route(req, res) {
 						}
 						const needed = neededByMap(slug)[id];
 						const view = taskView(t, url.searchParams);
-						return send(res, 200, taskWithRelations(proj, needed ? { ...view, neededBy: needed } : view));
+						return send(res, 200, automations.flagTask(taskWithRelations(proj, needed ? { ...view, neededBy: needed } : view)));
 					}
 					if (method === 'PATCH' || method === 'PUT') {
 						return send(res, 200, taskView(upsertTask(proj, { ...(await readBody(req)), id }, actor, { create: method === 'PUT' }), new URLSearchParams()));
@@ -2242,7 +2270,7 @@ async function route(req, res) {
 			}
 			if (b === 'handoffs') {
 				if (!id && method === 'GET') {
-					let list = [...proj.handoffs.values()].map((h) => ({ ...h, state: handoffState(h) }));
+					let list = [...proj.handoffs.values()].map((h) => automations.flagHandoff({ ...h, state: handoffState(h) }));
 					const st = url.searchParams.get('state');
 					if (st) {
 						list = list.filter((h) => h.state === st);
@@ -2602,4 +2630,5 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 
 server.listen(PORT, HOST, () => {
 	console.log(`${now()} Project Boards ${VERSION} on http://${HOST}:${PORT} (data ${DATA}, ${projects.size} projects)`);
+	automations.start(); // the one timer: leases expire, quiet work is flagged
 });

@@ -140,9 +140,22 @@ contains the current directory.
   pb register <slug> --name <name> [--path <dir>] [--lanes "PC1,PC2"] [--max-subagents N] [--description <text>]
   pb settings                       show this project's settings (maxSubagents, lanes, banner, busy)
   pb set [--max-subagents N] [--banner <text>] [--lanes "a,b"] [--name <n>] [--path <dir>] [--conventions <text>]
+         [--webhook <url>]... [--rm-webhook <url>] [--no-webhook]
+                                    webhooks: the server POSTs {project, type, action, id, at} to each URL when anything on
+                                    the project changes (http/https only; fire-and-forget, never slows a write).
+                                    --webhook adds one, --rm-webhook takes one off, --no-webhook clears the list
   pb rules                          the user's global rules (all projects): read and follow them every session
-  pb busy <lane|all> <text>         show "Claude is using this - leave it alone" on a lane; pb busy <lane> --clear
-  pb agents                         maxSubagents and how many tasks are being worked on now
+  pb busy <lane|all> <text> [--ttl 30m]   show "Claude is using this - leave it alone" on a lane, naming this session;
+                                    it is a lease that runs out (default 2 h; --ttl takes 90s, 30m, 2h, 1d) and any pb call
+                                    from this session renews it, so a crashed session cannot leave a lane busy for good
+                                    pb busy <lane> --clear
+  pb agents                         maxSubagents, the slots taken and how many tasks are being worked on now
+  pb slot [take [<label>] [--ttl 2h] | release [<id>]]   sub-agent slots: take is refused at maxSubagents, release frees
+                                    this session's slots (or one id); they run out like a busy lane. Without a verb: list them
+  pb claim <id> [--ttl 4h]          take a task for this session in one step; refused while another session holds it.
+                                    pb unclaim <id> [--force] lets it go. A claim runs out and is renewed like a busy lane
+  Which session is calling: --session <name>, else $PB_SESSION, else $CLAUDE_SESSION_ID (sent as X-PB-Session). The board
+  shows the name beside busy lanes, slots and claims. Time limits: $PB_BUSY_TTL_MIN, $PB_CLAIM_TTL_MIN, $PB_SLOT_TTL_MIN.
 
   pb tasks [--status todo|active|waiting|done] [--wide] [--json]   what is left to do (done ones only counted: --all lists them);
          [--all] [--tag <t>] [--owner <o>] [--since <ISO time>] [--fields a,b] [--limit N] [--quiet: ids only]
@@ -191,6 +204,9 @@ contains the current directory.
          [--caption <text>]... [--variant "Label|caption|file"]... [--no-convert]
          [--reopen]                 an --id that is already answered is refused unless --reopen: it clears the old answer
                                     and asks again (otherwise the new question would never reach the inbox)
+         [--task <id>]              link it to a task: when the user answers, the board writes the answer into that task's log
+                                    by itself (actor "board"). Active tasks nobody touched for 7 days, and hand-offs pending
+                                    for 3, show as stale (pb tasks, pb handoffs, pb start; $PB_STALE_TASK_DAYS, $PB_STALE_HANDOFF_DAYS)
   pb look "<title>" <file>[::caption]... [--question <q>] [--choice "Label|detail"]... [--default <label>]
                                     a look in one call: uploads the files (a folder stands for its media), captions each
                                     one, and adds "Looks right" (default) / "Change it" buttons unless you give --choice.
@@ -276,7 +292,7 @@ Depending on other projects (no registration needed; see ${BASE}/deps):
 // Flags that never take a value, so "pb deps --strict engine/83" keeps the ref.
 // How many of a task's newest log entries `pb task` shows when the task has a summary.
 const TASK_LOG_TAIL = 10;
-const BOOLEAN_FLAGS = new Set(['all', 'all-pending', 'archived', 'check', 'clear', 'dry-run', 'force', 'fresh', 'full', 'hidden', 'hide', 'json', 'local', 'meta', 'no-browser', 'no-convert', 'quiet', 'remove', 'reopen', 'short', 'strict', 'toc', 'unseen', 'until-change', 'verbose', 'yes']);
+const BOOLEAN_FLAGS = new Set(['all', 'all-pending', 'archived', 'check', 'clear', 'dry-run', 'force', 'fresh', 'full', 'hidden', 'hide', 'json', 'local', 'meta', 'no-browser', 'no-convert', 'no-webhook', 'quiet', 'remove', 'reopen', 'short', 'strict', 'toc', 'unseen', 'until-change', 'verbose', 'yes']);
 
 function args(argv) {
 	const out = { _: [] };
@@ -358,6 +374,33 @@ function noticeNewer(res) {
 	}
 }
 
+// Which session is calling: --session <name>, else $PB_SESSION, else $CLAUDE_SESSION_ID. The server shows it beside the
+// busy lanes, slots and claims this session holds, and any request carrying it renews them.
+const SESSION = (() => {
+	const i = process.argv.indexOf('--session');
+	const flag = i > 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : '';
+	return String(flag || process.env.PB_SESSION || process.env.CLAUDE_SESSION_ID || '').replace(/[^\x20-\x7e]/g, '').trim();
+})();
+const SESSION_HEADER = SESSION ? { 'X-PB-Session': SESSION } : {};
+
+// "30m", "2h", "90s", "1d" or a bare number of minutes, as minutes.
+function minutesOf(text) {
+	const m = /^(\d+(?:\.\d+)?)\s*([smhd]?)$/i.exec(String(text).trim());
+	if (!m) {
+		die(`"${text}" is not a time: use 90s, 30m, 2h or 1d`);
+	}
+	return Number(m[1]) * { s: 1 / 60, m: 1, h: 60, d: 1440, '': 1 }[m[2].toLowerCase()];
+}
+
+// How long until an ISO time, for "expires in 25 min".
+function inTime(iso) {
+	const s = Math.round((new Date(iso).getTime() - Date.now()) / 1000);
+	if (!iso || !Number.isFinite(s)) {
+		return '';
+	}
+	return s <= 0 ? 'now' : s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 129600 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} d`;
+}
+
 // One request to the server with the domain -> LAN fallback and the token. Returns {status, ok, data, res}.
 async function request(method, p, body, { raw = false, headers = {}, auth = true } = {}) {
 	if (!BASE) {
@@ -367,7 +410,7 @@ async function request(method, p, body, { raw = false, headers = {}, auth = true
 	const send = () => fetch(BASE + p, {
 		method,
 		redirect: 'manual',
-		headers: { ...(raw ? {} : { 'Content-Type': 'application/json' }), ...(cred ? { Authorization: `Bearer ${cred.token}` } : {}), ...headers },
+		headers: { ...(raw ? {} : { 'Content-Type': 'application/json' }), ...(cred ? { Authorization: `Bearer ${cred.token}` } : {}), ...SESSION_HEADER, ...headers },
 		body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
 	});
 	let res;
@@ -519,7 +562,7 @@ async function whoami() {
 	const cred = credentials();
 	const line = me.signedIn ? `signed in: ${me.kind} "${me.name}" (${me.id})` : `not signed in${cred ? ` (a token is saved in ${cred.source} but the server does not accept it: pb login)` : ' (pb login)'}`;
 	const limits = me.scopes ? `\nlimited token: ${me.scopes.join(', ')}${me.onlyProject ? `, only project ${me.onlyProject}` : ', every project'}; its changes are logged as "claude (${me.name})"` : '';
-	console.log(`${line}${limits}\nserver ${BASE} (${me.server}); logins ${me.mode}${me.mode === 'required' ? '' : me.mode === 'optional' ? ' (not required yet)' : ' (turned off)'}`);
+	console.log(`${line}${limits}\nsession ${SESSION ? `"${SESSION}"` : 'none named (--session <name>, $PB_SESSION or $CLAUDE_SESSION_ID): busy lanes, slots and claims need one to say who holds them'}\nserver ${BASE} (${me.server}); logins ${me.mode}${me.mode === 'required' ? '' : me.mode === 'optional' ? ' (not required yet)' : ' (turned off)'}`);
 }
 
 // pb tokens / pb token new|revoke: tokens for processes. A full login (pb login) makes limited ones; they can do only
@@ -911,7 +954,8 @@ function printTasks(tasks, wide) {
 	const idWidth = Math.max(2, ...tasks.map((t) => String(t.id).length));
 	const columns = process.stdout.isTTY && process.stdout.columns ? process.stdout.columns : 0;
 	for (const t of tasks) {
-		const needed = t.neededBy ? `  [needed by ${[...new Set(t.neededBy.map((w) => w.from))].join(', ')}]` : '';
+		const needed = (t.neededBy ? `  [needed by ${[...new Set(t.neededBy.map((w) => w.from))].join(', ')}]` : '')
+			+ (t.claim ? `  [held by ${t.claim.session || '?'}, ${inTime(t.claim.expires)} left]` : '') + (t.stale ? '  [stale: no change for a while]' : '');
 		const state = String(t.state ?? '');
 		const shownState = wide ? '' : pad(state.length > 24 ? `${state.slice(0, 23)}…` : state, 24);
 		const head = `${pad(t.status, 7)} ${pad(t.id, idWidth)} ${wide ? '' : `${shownState} `}${pad(t.owner, 12)} `;
@@ -1553,7 +1597,7 @@ function handoffLines(h) {
 		: [h.answer, h.note ? `note: ${h.note}` : ''].filter((x) => x !== undefined && x !== null && String(x).trim()).join(' | ');
 	// In the inbox with nothing left in it: the user cleared the answer.
 	const withdrawn = h.state === 'answered' && h.kind !== 'message' && !ans.trim() && !(h.replyMedia || []).length;
-	out.push(`[${withdrawn || h.withdrawnAt ? 'withdrawn' : h.state || ''}] ${h.id} (${h.kind}${h.lane ? `, ${h.lane}` : ''}${h.visible === false ? ', hidden' : ''}${h.state === 'pending' && h.created ? `, asked ${ago(h.created)}` : ''}): ${h.title || h.question}`);
+	out.push(`[${withdrawn || h.withdrawnAt ? 'withdrawn' : h.state || ''}] ${h.id} (${h.kind}${h.lane ? `, ${h.lane}` : ''}${h.task ? `, task ${h.task}` : ''}${h.visible === false ? ', hidden' : ''}${h.stale ? ', stale: pending a long time' : ''}${h.state === 'pending' && h.created ? `, asked ${ago(h.created)}` : ''}): ${h.title || h.question}`);
 	if (h.kind === 'message' && h.question) {
 		out.push(`    message: ${String(h.question).replace(/\n/g, '\n             ')}`);
 	}
@@ -1600,8 +1644,12 @@ async function startBrief(slug) {
 	if (p.archived) {
 		out.push(`ARCHIVED: this board is read-only. If this folder belongs to another project, pass --project <slug>.`);
 	}
-	const busy = Object.entries(p.busy || {}).map(([l, b]) => `${l} (${b.text}, since ${ago(b.since)})`);
+	const busy = Object.entries(p.busy || {}).map(([l, b]) => `${l} (${b.text}${b.session ? `, held by ${b.session}` : ''}, since ${ago(b.since)}${b.expires ? `, runs out in ${inTime(b.expires)}` : ''})`);
 	out.push(`Settings: sub-agents up to ${p.maxSubagents}${p.maxSubagents === 0 ? ' (work alone)' : ''}; lanes ${(p.lanes || []).map((l) => l.name).join(', ') || 'none'}; busy ${busy.join(', ') || 'nothing'}${p.banner ? `; banner: ${p.banner}` : ''}`);
+	const slots = Object.entries(p.slots || {}).filter(([, s]) => !s.expires || new Date(s.expires) > Date.now());
+	if (slots.length) {
+		out.push(`Sub-agent slots taken (${slots.length} of ${p.maxSubagents}): ${slots.map(([id, s]) => `${id} ${s.session || '?'}${s.label ? ` (${s.label})` : ''}, ${inTime(s.expires)} left`).join('; ')}`);
+	}
 	if (p.handover) {
 		out.push(`Hand-over (${ago(p.handover.at)}, ${p.handover.by}): ${p.handover.text}`);
 	}
@@ -1641,6 +1689,10 @@ async function startBrief(slug) {
 		out.push(`Other projects are waiting on: ${needed.map((t) => `${t.id} (${t.neededBy.map((n) => n.from).join(', ')})`).join('; ')} (pb needed)`);
 	}
 	const c = p.counts || {};
+	const stale = p.stale || {};
+	if (stale.tasks || stale.handoffs) {
+		out.push(`Gone quiet: ${stale.tasks ? `${stale.tasks} active task${stale.tasks === 1 ? '' : 's'} untouched for ${p.staleAfter.taskDays}+ days (pb tasks --status active)` : ''}${stale.tasks && stale.handoffs ? '; ' : ''}${stale.handoffs ? `${stale.handoffs} hand-off${stale.handoffs === 1 ? '' : 's'} pending for ${p.staleAfter.handoffDays}+ days (pb handoffs --state pending)` : ''}: finish, drop or ask about them`);
+	}
 	out.push(`Board: ${c.todo || 0} todo, ${c.active || 0} active, ${c.waitingTasks || 0} waiting on a person; ${c.waiting || 0} hand-off${c.waiting === 1 ? '' : 's'} waiting on the user; ${c.reports || 0} new report${c.reports === 1 ? '' : 's'}${c.reports ? ' (pb reports)' : ''}`);
 	return out;
 }
@@ -1688,7 +1740,7 @@ function saveHookState(session, st) {
 
 async function hookGet(p) {
 	const cred = credentials();
-	const get = (base) => fetch(base + p, { headers: cred ? { Authorization: `Bearer ${cred.token}` } : {}, signal: AbortSignal.timeout(4000), redirect: 'manual' })
+	const get = (base) => fetch(base + p, { headers: { ...(cred ? { Authorization: `Bearer ${cred.token}` } : {}), ...SESSION_HEADER }, signal: AbortSignal.timeout(4000), redirect: 'manual' })
 		.then((r) => (r.ok ? r.json() : null));
 	let r = await get(BASE).catch(() => null);
 	if (!r && fallback) {
@@ -2626,7 +2678,15 @@ async function main() {
 			if (o.lanes !== undefined) {
 				body.lanes = String(o.lanes === true ? '' : o.lanes).split(',').map((s) => s.trim()).filter(Boolean);
 			}
-			console.log(JSON.stringify(await api('PATCH', `/api/projects/${enc(await resolveProject(o))}`, body), null, 2));
+			const slug = await resolveProject(o);
+			if (o.webhook !== undefined || o['rm-webhook'] !== undefined || o['no-webhook']) {
+				// The server takes the whole list, so work from what it has now.
+				const have = (await api('GET', `/api/projects/${enc(slug)}`)).webhooks || [];
+				const strings = (v) => [].concat(v === undefined ? [] : v).filter((u) => typeof u === 'string');
+				const drop = new Set(strings(o['rm-webhook']));
+				body.webhooks = o['no-webhook'] ? [] : [...have.filter((u) => !drop.has(u)), ...strings(o.webhook)];
+			}
+			console.log(JSON.stringify(await api('PATCH', `/api/projects/${enc(slug)}`, body), null, 2));
 			return;
 		}
 		case 'busy': {
@@ -2635,8 +2695,56 @@ async function main() {
 				die('pb busy <lane|all> <text> | pb busy <lane> --clear');
 			}
 			const value = o.clear ? '' : text.join(' ') || 'Claude is using this - please leave it alone';
-			await api('PATCH', `/api/projects/${enc(await resolveProject(o))}`, { busy: { [lane]: value } });
-			console.log(o.clear ? `cleared ${lane}` : `busy ${lane}: ${value}`);
+			const body = { busy: { [lane]: value } };
+			if (typeof o.ttl === 'string' && !o.clear) {
+				body.busyTtlMin = minutesOf(o.ttl);
+			}
+			const p = await api('PATCH', `/api/projects/${enc(await resolveProject(o))}`, body);
+			const set = (p.busy || {})[lane];
+			console.log(o.clear ? `cleared ${lane}` : `busy ${lane}: ${value}${set && set.expires ? ` (${set.session ? `held by ${set.session}, ` : ''}runs out in ${inTime(set.expires)}; any pb call from this session renews it)` : ''}`);
+			if (!o.clear && !SESSION) {
+				console.log('note: no session named (--session <name>, $PB_SESSION or $CLAUDE_SESSION_ID), so the board cannot say who holds it and calls cannot renew it');
+			}
+			return;
+		}
+		case 'slot': {
+			const slug = await resolveProject(o);
+			const [verb = 'list', ...rest2] = o._;
+			const P = `/api/projects/${enc(slug)}/slots`;
+			if (verb === 'take') {
+				const body = { label: rest2.join(' ') };
+				if (typeof o.ttl === 'string') {
+					body.ttlMin = minutesOf(o.ttl);
+				}
+				const s = await api('POST', P, body);
+				console.log(`slot ${s.id} taken${s.label ? ` for ${s.label}` : ''} (${s.session ? `held by ${s.session}, ` : ''}runs out in ${inTime(s.expires)}; pb slot release ${s.id} when done)`);
+			} else if (verb === 'release') {
+				const r = await api('DELETE', rest2[0] ? `${P}/${enc(rest2[0])}` : P);
+				console.log(`released ${r.released.join(', ')}`);
+			} else if (verb === 'list') {
+				const v = await api('GET', P);
+				console.log(`${v.used} of ${v.max} sub-agent slots taken`);
+				v.slots.forEach((s) => console.log(`  ${s.id}  ${s.session || '?'}${s.label ? `  ${s.label}` : ''}  runs out in ${inTime(s.expires)}`));
+			} else {
+				die('pb slot [list] | pb slot take [<label>] [--ttl 2h] | pb slot release [<id>]');
+			}
+			return;
+		}
+		case 'claim': {
+			if (!o._[0]) {
+				die('pb claim <task id> [--ttl 4h]  (needs a session name: --session, $PB_SESSION or $CLAUDE_SESSION_ID)');
+			}
+			const body = typeof o.ttl === 'string' ? { ttlMin: minutesOf(o.ttl) } : {};
+			const t = await api('POST', `/api/projects/${enc(await resolveProject(o))}/tasks/${enc(o._[0])}/claim`, body);
+			console.log(`task ${t.id} claimed by ${t.claim.session} (runs out in ${inTime(t.claim.expires)}; any pb call from this session renews it; pb unclaim ${t.id} when done)`);
+			return;
+		}
+		case 'unclaim': {
+			if (!o._[0]) {
+				die('pb unclaim <task id> [--force]');
+			}
+			await api('DELETE', `/api/projects/${enc(await resolveProject(o))}/tasks/${enc(o._[0])}/claim${o.force ? '?force=1' : ''}`);
+			console.log(`task ${o._[0]} released`);
 			return;
 		}
 		case 'agents': {
@@ -2644,7 +2752,8 @@ async function main() {
 			const p = await api('GET', `/api/projects/${enc(slug)}`);
 			const active = await api('GET', `/api/projects/${enc(slug)}/tasks?status=active`);
 			const owners = [...new Set(active.map((t) => t.owner).filter((x) => x && !/^lead\b/i.test(x)))];
-			console.log(`maxSubagents ${p.maxSubagents}; tasks being worked on ${active.length}; non-lead owners ${owners.length}${owners.length ? `: ${owners.join(', ')}` : ''}`);
+			const taken = Object.values(p.slots || {}).filter((x) => !x.expires || new Date(x.expires) > Date.now()).length;
+			console.log(`maxSubagents ${p.maxSubagents}; slots taken ${taken}; tasks being worked on ${active.length}; non-lead owners ${owners.length}${owners.length ? `: ${owners.join(', ')}` : ''}`);
 			return;
 		}
 		case 'tasks': {
@@ -2904,7 +3013,7 @@ async function main() {
 				o.kind = o.kind || 'look';
 			}
 			const body = { kind: typeof o.kind === 'string' ? o.kind : 'choice' };
-			for (const k of ['id', 'title', 'question', 'context', 'default', 'lane', 'source', 'ref']) {
+			for (const k of ['id', 'title', 'question', 'context', 'default', 'lane', 'source', 'ref', 'task']) {
 				if (typeof o[k] === 'string') {
 					body[k] = o[k];
 				}
