@@ -27,21 +27,23 @@ const DEFAULT_LAN = '';
 // with UNABLE_TO_GET_ISSUER_CERT_LOCALLY. On such an error pb adds the system's roots to Node's (Node 22.19 and later)
 // and tries once more. Older Node goes on to the LAN address, or NODE_EXTRA_CA_CERTS=<root.crt> does the same job.
 const CERT_ERRORS = new Set(['UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT']);
-let systemRoots = false;
+let systemRoots = null; // null: not tried; true: loaded; false: could not be
 const nativeFetch = globalThis.fetch;
 
 function trustSystemRoots() {
 	const tls = require('tls');
-	if (systemRoots || typeof tls.setDefaultCACertificates !== 'function') {
-		return false;
+	// Once loaded, say so again: requests running side by side (pb look's uploads) each fail on the old roots, and each
+	// must retry, not just the first one to get here.
+	if (systemRoots !== null || typeof tls.setDefaultCACertificates !== 'function') {
+		return systemRoots === true;
 	}
-	systemRoots = true;
 	try {
 		tls.setDefaultCACertificates([...new Set([...tls.getCACertificates('default'), ...tls.getCACertificates('system')])]);
-		return true;
+		systemRoots = true;
 	} catch {
-		return false;
+		systemRoots = false;
 	}
+	return systemRoots;
 }
 
 async function fetch(url, opts) {
