@@ -21,7 +21,7 @@ const { createReports } = require('./lib/reports');
 const { whatsNewText } = require('./lib/whatsnew');
 const { deriveStatus, resolutionOf, firstWord, STATUSES } = require('./lib/status');
 
-const VERSION = '1.16.0';
+const VERSION = '1.16.1';
 const ROOT = __dirname;
 const PORT = Number(process.env.PB_PORT || 4780);
 const HOST = process.env.PB_HOST || '0.0.0.0';

@@ -12,7 +12,7 @@ const crypto = require('crypto');
 const { execFileSync, spawn } = require('child_process');
 
 // Bump on every change: the server reads this line to publish the version (GET /api/pb), and pb upgrade compares it.
-const VERSION = '1.16.0';
+const VERSION = '1.16.1';
 
 // Where pb self-update looks: the latest published release, which has pb and pb.sha256 attached. Drafts and pre-releases
 // are not offered.
@@ -22,6 +22,38 @@ const RELEASES_URL = process.env.PB_RELEASES_URL || 'https://api.github.com/repo
 // and pb upgrade comes back here. Empty in the source. The LAN address applies to this server only.
 const DEFAULT_SERVER = '';
 const DEFAULT_LAN = '';
+
+// A local HTTPS proxy (a home Caddy, an office one) signs with a root the system trusts but Node does not, and fetch fails
+// with UNABLE_TO_GET_ISSUER_CERT_LOCALLY. On such an error pb adds the system's roots to Node's (Node 22.19 and later)
+// and tries once more. Older Node goes on to the LAN address, or NODE_EXTRA_CA_CERTS=<root.crt> does the same job.
+const CERT_ERRORS = new Set(['UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT']);
+let systemRoots = false;
+const nativeFetch = globalThis.fetch;
+
+function trustSystemRoots() {
+	const tls = require('tls');
+	if (systemRoots || typeof tls.setDefaultCACertificates !== 'function') {
+		return false;
+	}
+	systemRoots = true;
+	try {
+		tls.setDefaultCACertificates([...new Set([...tls.getCACertificates('default'), ...tls.getCACertificates('system')])]);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function fetch(url, opts) {
+	try {
+		return await nativeFetch(url, opts);
+	} catch (e) {
+		if (!CERT_ERRORS.has(e.cause && e.cause.code) || !trustSystemRoots()) {
+			throw e;
+		}
+		return nativeFetch(url, opts);
+	}
+}
 
 function cleanUrl(u) {
 	return String(u || '').trim().replace(/\/+$/, '');
@@ -75,7 +107,7 @@ function isWithin(dir, root) {
 const CONFIG_DIR = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'project-boards');
 const CREDENTIALS = path.join(CONFIG_DIR, 'credentials.json');
 
-const HELP = `pb - Project Boards command line (server ${BASE || 'not set: pb use <url>'})
+const HELP = `pb - Project Boards command line (server ${BASE || 'not set: pb use <url>'}${fallback ? `, or its LAN address ${fallback} when that does not answer; pb where says which one works` : ''})
 
 The server is picked by $PB_URL, else ${MARKER_FILE} (found upward from here), else the server this pb came from.
 The project is picked by --project <slug>, else $PB_PROJECT, else that file, else the registered project whose path
@@ -318,7 +350,7 @@ async function ensure() {
 		return;
 	}
 	if (fallback && (await healthAt(fallback))) {
-		console.log(`Project Boards up at ${fallback} (but ${SERVER} does not answer as the board: check the proxy in front of it)`);
+		console.log(`Project Boards up at ${fallback}, its LAN address (${SERVER} does not answer as the board from here, so pb uses the LAN address by itself: nothing to do)`);
 		return;
 	}
 	die(`the board is unreachable at ${SERVER} (chosen by ${SERVER_SOURCE}): tell the user`, 2);
@@ -426,6 +458,10 @@ async function use(url, o) {
 async function where(o) {
 	const logged = credentials();
 	console.log(`server   ${SERVER || '(none: pb use <url>)'}\nfrom     ${SERVER_SOURCE}`);
+	if (SERVER) {
+		const reached = (await healthAt(SERVER)) ? `${SERVER}${systemRoots ? ' (its certificate is trusted through the system\'s roots)' : ''}` : fallback && (await healthAt(fallback)) ? `${fallback}, the LAN address (${SERVER} does not answer as the board from here)` : 'nothing answers: the board is unreachable, tell the user';
+		console.log(`reached  ${reached}`);
+	}
 	console.log(`login    ${logged ? `yes (${logged.name || logged.source})` : 'none on this machine: pb login'}`);
 	console.log(`project  ${(typeof o.project === 'string' && o.project) || process.env.PB_PROJECT || (marker && marker.project) || (SERVER ? (await findProject(o)) || '(none)' : '(none)')}`);
 	console.log(`pb home  ${HOME || '(source copy)'} (pb upgrade comes from here)`);

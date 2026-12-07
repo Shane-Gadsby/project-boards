@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.16.1 (2026-12-08)
+
+- pb reaches the board through a local HTTPS proxy whose root the system trusts but Node does not (a home Caddy):
+  on a certificate error it adds the system's roots (Node 22.19 and later) and tries again, so `pb inbox` and
+  `pb ack` work over HTTPS with nothing set. Older Node still goes to the LAN address.
+- When pb falls back to the LAN address, `pb ensure` says so and that nothing needs doing, instead of "check the
+  proxy". `pb where` has a new `reached` line naming the address that actually answers, and `pb help` names the LAN
+  address as well.
+
 ## 1.16.0 (2026-11-13)
 
 - **Reports**: a new tab for what a build out in the world sends back - crash reports, diagnostics, a beta tester's
