@@ -161,9 +161,40 @@ function loadAll() {
 			handoffs: loadRecords(path.join(dir, 'handoffs')),
 			docs: loadRecords(path.join(dir, 'docs')),
 			reports: loadRecords(path.join(dir, 'reports')),
-			seq: 0,
+			seq: lastSeq(dir),
+			recent: [],
 		});
 	}
+}
+
+// The sequence number carries on across restarts (it used to start again at 0), so a client that keeps a copy in step
+// with GET /changes?since=<seq> can tell a restart from "nothing new". Read from the end of the event log.
+function lastSeq(dir) {
+	for (const name of ['events.jsonl', 'events.1.jsonl']) {
+		try {
+			const file = path.join(dir, name);
+			const size = fs.statSync(file).size;
+			const fd = fs.openSync(file, 'r');
+			const len = Math.min(size, 256 * 1024);
+			const buf = Buffer.alloc(len);
+			fs.readSync(fd, buf, 0, len, size - len);
+			fs.closeSync(fd);
+			const lines = buf.toString('utf8').trim().split('\n');
+			for (let i = lines.length - 1; i >= 0; i--) {
+				try {
+					const seq = JSON.parse(lines[i]).seq;
+					if (Number.isFinite(seq)) {
+						return seq;
+					}
+				} catch {
+					// a line cut by the 256 KB window
+				}
+			}
+		} catch {
+			// no such file
+		}
+	}
+	return 0;
 }
 
 function normalizeProject(p) {
@@ -287,10 +318,31 @@ function appendEvent(slug, line) {
 	}
 }
 
+// The newest events per project, in memory, for GET /changes. Older than that (or from before a restart), the answer
+// says reset: fetch the lists again.
+const CHANGES_KEPT = 5000;
+
+function changesSince(proj, since, slim) {
+	const recent = proj.recent || [];
+	if (since >= proj.seq) {
+		return { seq: proj.seq, changes: [] };
+	}
+	if (!recent.length || since < recent[0].seq - 1) {
+		return { seq: proj.seq, reset: true, changes: [] };
+	}
+	const out = recent.filter((l) => l.seq > since);
+	return { seq: proj.seq, changes: slim ? out.map(eventLine) : out };
+}
+
 function logEvent(proj, ev) {
 	proj.seq += 1;
 	const line = { seq: proj.seq, at: now(), ...ev };
 	appendEvent(proj.meta.slug, line);
+	proj.recent = proj.recent || [];
+	proj.recent.push(line);
+	if (proj.recent.length > CHANGES_KEPT) {
+		proj.recent.splice(0, proj.recent.length - CHANGES_KEPT);
+	}
 	broadcast(proj.meta.slug, line);
 	if (ev.actor === 'user') {
 		if (ev.type === 'handoff' && ev.action === 'answer') {
@@ -713,6 +765,168 @@ function trimForList(h) {
 		}));
 	}
 	return trimmed ? { ...out, trimmed: true } : h;
+}
+
+// Filters any list answer takes, so a script or session asks the server for what it needs rather than fetching it all:
+// ?q= (text anywhere in the record), ?updatedSince=<ISO time>, ?fields=a,b (id always included), and ?limit=N with
+// ?cursor= from the previous page's X-Next-Cursor header. X-Total-Count says how many matched before paging.
+function listQuery(list, url, headers) {
+	const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+	if (q) {
+		list = list.filter((r) => JSON.stringify(r).toLowerCase().includes(q));
+	}
+	const since = url.searchParams.get('updatedSince');
+	if (since) {
+		list = list.filter((r) => (r.userUpdatedAt && r.userUpdatedAt > (r.updated || '') ? r.userUpdatedAt : r.updated || '') >= since);
+	}
+	headers['X-Total-Count'] = String(list.length);
+	if (url.searchParams.has('limit')) {
+		const start = clampInt(url.searchParams.get('cursor'), 0, list.length, 0);
+		const limit = clampInt(url.searchParams.get('limit'), 1, 1000, 100);
+		if (start + limit < list.length) {
+			headers['X-Next-Cursor'] = String(start + limit);
+		}
+		list = list.slice(start, start + limit);
+	}
+	const fields = (url.searchParams.get('fields') || '').split(',').map((f) => f.trim()).filter(Boolean);
+	if (fields.length) {
+		list = list.map((r) => Object.fromEntries(['id', ...fields].filter((f) => r[f] !== undefined).map((f) => [f, r[f]])));
+	}
+	return list;
+}
+
+// An Idempotency-Key header on a create or a batch: a retry with the same key gets the first answer again instead of
+// making a second task or hand-off. Kept a day, in memory.
+const idemCache = new Map(); // `${slug}\n${key}` -> { at, status, body }
+const IDEM_MS = 86400000;
+
+async function idempotent(req, slug, status, fn) {
+	const key = String(req.headers['idempotency-key'] || '').slice(0, 200);
+	if (!key) {
+		return { status, body: await fn() };
+	}
+	const k = `${slug}\n${key}`;
+	const hit = idemCache.get(k);
+	if (hit && Date.now() - hit.at < IDEM_MS) {
+		return { status: hit.status, body: hit.body, replay: true };
+	}
+	const body = await fn();
+	idemCache.set(k, { at: Date.now(), status, body });
+	if (idemCache.size > 5000) {
+		for (const [ck, v] of idemCache) {
+			if (Date.now() - v.at > IDEM_MS || idemCache.size > 4000) {
+				idemCache.delete(ck);
+			}
+		}
+	}
+	return { status, body };
+}
+
+function sendIdem(res, r) {
+	return send(res, r.status, r.body, r.replay ? { 'Idempotent-Replay': 'true' } : {});
+}
+
+// POST /batch {ops: [...]}: several changes in one request, all or nothing. Each op is one of
+//   {op: 'task', id?, ...fields, note?, ifVersion?}   create or update a task (as POST/PATCH /tasks)
+//   {op: 'note', id, text}                            add a log note to a task
+//   {op: 'ack', id, note?, hide?}                     acknowledge a hand-off
+//   {op: 'handoff', ...fields}                        create or update a hand-off (as POST /handoffs)
+//   {op: 'busy', lane, text}                          mark a lane busy ('' clears it)
+//   {op: 'doc', id, ...fields, ifVersion?}            create or update a doc (as PUT /docs/<id>)
+// Every op is checked first (exists, ifVersion). If one then fails, the tasks, hand-offs and settings the batch changed
+// go back to how they were (doc ops run last, after everything else has worked, since a doc keeps its history).
+function runBatch(proj, ops, actor) {
+	if (!Array.isArray(ops) || !ops.length) {
+		throw httpError(400, 'send {ops: [...]} (or an array of ops)');
+	}
+	if (ops.length > 200) {
+		throw httpError(400, 'at most 200 ops in one batch');
+	}
+	const KINDS = ['task', 'note', 'ack', 'handoff', 'busy', 'doc'];
+	ops.forEach((o, i) => {
+		const where = `op ${i + 1} (${o && o.op})`;
+		if (!o || !KINDS.includes(o.op)) {
+			throw httpError(400, `${where}: op must be one of ${KINDS.join(', ')}`);
+		}
+		const map = o.op === 'task' || o.op === 'note' ? proj.tasks : o.op === 'ack' ? proj.handoffs : o.op === 'doc' ? proj.docs : null;
+		const rec = map && o.id !== undefined ? map.get(String(o.id)) : null;
+		if ((o.op === 'note' || o.op === 'ack') && !rec) {
+			throw httpError(404, `${where}: no ${o.op === 'note' ? 'task' : 'hand-off'} ${o.id}`);
+		}
+		if (o.ifVersion !== undefined && (!rec || rec.version !== Number(o.ifVersion))) {
+			throw httpError(409, `${where}: ${o.id} is at version ${rec ? rec.version : 'none'}, not ${o.ifVersion}: nothing was changed`);
+		}
+		if (o.op === 'busy' && !o.lane) {
+			throw httpError(400, `${where}: needs a lane`);
+		}
+	});
+	const before = { tasks: new Map(), handoffs: new Map(), meta: proj.meta };
+	const remember = (kind, id) => {
+		if (id !== undefined && id !== null && !before[kind].has(String(id))) {
+			before[kind].set(String(id), proj[kind].get(String(id)) || null);
+		}
+	};
+	const results = [];
+	try {
+		for (const o of ops.filter((x) => x.op !== 'doc')) {
+			const { op, ...fields } = o;
+			if (op === 'task' || op === 'note') {
+				remember('tasks', fields.id);
+				const t = upsertTask(proj, op === 'note' ? { id: fields.id, note: fields.text ?? fields.note } : fields, actor);
+				remember('tasks', t.id);
+				results.push({ op, id: t.id, version: t.version });
+			} else if (op === 'ack') {
+				remember('handoffs', fields.id);
+				const h = ackHandoff(proj, String(fields.id), fields);
+				results.push({ op, id: h.id, version: h.version });
+			} else if (op === 'handoff') {
+				remember('handoffs', fields.id);
+				const h = upsertHandoff(proj, fields, actor);
+				remember('handoffs', h.id);
+				results.push({ op, id: h.id, version: h.version, state: handoffState(h) });
+			} else if (op === 'busy') {
+				const m = { ...proj.meta, busy: { ...proj.meta.busy } };
+				if (fields.text) {
+					m.busy[fields.lane] = { text: String(fields.text), since: now() };
+				} else {
+					delete m.busy[fields.lane];
+				}
+				m.updated = now();
+				m.version += 1;
+				proj.meta = m;
+				saveProject(proj);
+				logEvent(proj, { type: 'project', action: 'update', actor, record: m });
+				results.push({ op, lane: fields.lane });
+			}
+		}
+	} catch (e) {
+		// Put back what the batch had changed, on disk too, and tell open pages.
+		for (const kind of ['tasks', 'handoffs']) {
+			for (const [id, rec] of before[kind]) {
+				if (rec) {
+					proj[kind].set(id, rec);
+					saveRecord(proj, kind, rec);
+					logEvent(proj, { type: kind === 'tasks' ? 'task' : 'handoff', action: 'update', actor: 'board', id, record: rec, note: 'batch rolled back' });
+				} else if (proj[kind].has(id)) {
+					proj[kind].delete(id);
+					deleteRecordFile(proj, kind, id);
+					logEvent(proj, { type: kind === 'tasks' ? 'task' : 'handoff', action: 'delete', actor: 'board', id, note: 'batch rolled back' });
+				}
+			}
+		}
+		if (proj.meta !== before.meta) {
+			proj.meta = before.meta;
+			saveProject(proj);
+			logEvent(proj, { type: 'project', action: 'update', actor: 'board', record: proj.meta, note: 'batch rolled back' });
+		}
+		throw httpError(e.status || 500, `op ${results.length + 1} failed, so the batch was undone: ${e.message}`);
+	}
+	for (const o of ops.filter((x) => x.op === 'doc')) {
+		const { op, ...fields } = o;
+		const d = docs.upsert(proj, fields, actor, {});
+		results.push({ op, id: d.id, version: d.version });
+	}
+	return { ok: true, results, seq: proj.seq };
 }
 
 function hasAnswer(h) {
@@ -1698,14 +1912,19 @@ async function route(req, res) {
 					if (st) {
 						list = list.filter((t) => t.status === st);
 					}
+					const needed = neededByMap(slug);
+					list = list.map((t) => (needed[t.id] ? { ...t, neededBy: needed[t.id] } : t));
+					const hdrs = {};
+					// ?q= searches body and log too, so filter before they are left out.
+					list = listQuery(list, url, hdrs);
 					if (url.searchParams.get('full') !== '1') {
 						list = list.map(({ body: _b, log: _l, ...rest }) => rest);
 					}
-					const needed = neededByMap(slug);
-					return send(res, 200, list.map((t) => (needed[t.id] ? { ...t, neededBy: needed[t.id] } : t)));
+					return send(res, 200, list, hdrs);
 				}
 				if (!id && method === 'POST') {
-					return send(res, 201, upsertTask(proj, await readBody(req), actor, { update: false }));
+					const body = await readBody(req);
+					return sendIdem(res, await idempotent(req, slug, 201, () => upsertTask(proj, body, actor, { update: false })));
 				}
 				if (id === 'import' && method === 'POST' && !c) {
 					const body = await readBody(req);
@@ -1759,11 +1978,9 @@ async function route(req, res) {
 					if (st) {
 						list = list.filter((h) => h.state === st);
 					}
-					const q = (url.searchParams.get('q') || '').trim().toLowerCase();
-					if (q) {
-						list = list.filter((h) => JSON.stringify([h.id, h.title, h.question, h.answer, h.note]).toLowerCase().includes(q));
-					}
 					list.sort((x, y) => (x.order || 0) - (y.order || 0));
+					const hdrs = {};
+					list = listQuery(list, url, hdrs);
 					// ?acted=N (the page): everything still open, but only the newest N already acted on, and how many
 					// there are in all. Most of a busy board's hand-offs are long finished, and sending them all made it slow.
 					if (url.searchParams.has('acted')) {
@@ -1772,12 +1989,15 @@ async function route(req, res) {
 						const keep = new Set(acted.slice(0, n));
 						return send(res, 200, { handoffs: list.filter((h) => h.state !== 'acted' || keep.has(h)).map((h) => (h.state === 'acted' ? trimForList(h) : h)), actedTotal: acted.length });
 					}
-					return send(res, 200, list);
+					return send(res, 200, list, hdrs);
 				}
 				if (!id && method === 'POST') {
 					// With its state, so a client can tell a hand-off that reached the inbox from one that kept an old answer.
-					const rec = upsertHandoff(proj, await readBody(req), actor);
-					return send(res, 201, { ...rec, state: handoffState(rec) });
+					const body = await readBody(req);
+					return sendIdem(res, await idempotent(req, slug, 201, () => {
+						const rec = upsertHandoff(proj, body, actor);
+						return { ...rec, state: handoffState(rec) };
+					}));
 				}
 				if (id === 'import' && method === 'POST' && !c) {
 					const body = await readBody(req);
@@ -1952,6 +2172,13 @@ async function route(req, res) {
 					res.end(JSON.stringify(result, null, '\t'));
 				}
 				return;
+			}
+			if (b === 'changes' && method === 'GET') {
+				return send(res, 200, changesSince(proj, clampInt(url.searchParams.get('since'), 0, Number.MAX_SAFE_INTEGER, 0), url.searchParams.get('slim') === '1'));
+			}
+			if (b === 'batch' && method === 'POST' && !id) {
+				const body = await readBody(req);
+				return sendIdem(res, await idempotent(req, slug, 200, () => runBatch(proj, Array.isArray(body) ? body : body.ops, actor)));
 			}
 			if (b === 'events' && method === 'GET') {
 				res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
