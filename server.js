@@ -8,7 +8,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { URL } = require('url');
-const { onboardingText } = require('./lib/onboarding');
+const { onboardingText, shortOnboardingText } = require('./lib/onboarding');
 const { enrolText } = require('./lib/enrol');
 const crypto = require('crypto');
 const zlib = require('zlib');
@@ -21,6 +21,7 @@ const { createDocs, RAW_TYPES, SANDBOX_CSP } = require('./lib/docs');
 const { createReports } = require('./lib/reports');
 const { whatsNewText } = require('./lib/whatsnew');
 const { deriveStatus, resolutionOf, firstWord, STATUSES } = require('./lib/status');
+const { searchBoard, staleBoard } = require('./lib/search');
 
 const VERSION = '1.16.1';
 const ROOT = __dirname;
@@ -489,7 +490,7 @@ function wakeWaiters(proj) {
 // Tasks
 
 const TASK_FIELDS = ['title', 'state', 'status', 'owner', 'claimed', 'branch', 'results', 'needs', 'file', 'body',
-	'summary', 'tags', 'priority', 'source', 'next'];
+	'summary', 'tags', 'priority', 'source', 'next', 'waitingOn', 'parent', 'links'];
 
 function nextTaskId(proj) {
 	let max = 0;
@@ -610,7 +611,7 @@ function taskMatches(t, q) {
 }
 
 // What the state reads when the column is set by hand and the old state no longer fits it.
-const STATE_FOR_STATUS = { todo: 'open', active: 'in-progress', done: 'done' };
+const STATE_FOR_STATUS = { todo: 'open', active: 'in-progress', waiting: 'waiting-on-user', done: 'done' };
 
 function applyTaskFields(rec, body) {
 	for (const k of TASK_FIELDS) {
@@ -628,6 +629,11 @@ function applyTaskFields(rec, body) {
 		if (body.state === undefined && deriveStatus(rec.state) !== rec.status) {
 			rec.state = STATE_FOR_STATUS[rec.status];
 		}
+		// A task put in Waiting whose state now says so needs no lock: the state alone keeps it there, and moving it on with
+		// a new state ("done") then works, instead of the column staying put because it was set by hand.
+		if (rec.status === 'waiting' && deriveStatus(rec.state) === 'waiting') {
+			rec.statusLocked = false;
+		}
 	} else if (body.state !== undefined && !rec.statusLocked) {
 		rec.status = deriveStatus(rec.state);
 	}
@@ -638,6 +644,93 @@ function applyTaskFields(rec, body) {
 	if (!rec.status) {
 		rec.status = deriveStatus(rec.state);
 	}
+	dropStaleWaitingOn(rec, body);
+}
+
+// "What it waits on" only means something while the task is in the Waiting column: once it moves on, an old note left
+// behind would read as if it still waited. A request that names waitingOn itself is believed.
+function dropStaleWaitingOn(rec, body) {
+	if (rec.waitingOn && (rec.status !== 'waiting' || body.waitingOn === '')) {
+		delete rec.waitingOn;
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Linked tasks: a subtask names its `parent`; `links` are [{id, rel}] with rel "blocks" (this one blocks that one) or
+// "relates". Only the owning side is stored; the other side (children, blocked by) is worked out when asked.
+
+const LINK_RELS = ['blocks', 'relates'];
+
+// Cleans up and checks parent and links on a task about to be saved. Throws a 400 that says what is wrong.
+function checkTaskLinks(proj, rec) {
+	if (rec.parent === '' || rec.parent === null) {
+		delete rec.parent;
+	}
+	if (rec.parent !== undefined) {
+		rec.parent = String(rec.parent);
+		if (rec.parent === String(rec.id)) {
+			throw httpError(400, 'a task cannot be its own parent');
+		}
+		if (!proj.tasks.has(rec.parent)) {
+			throw httpError(400, `parent: no task ${rec.parent}`);
+		}
+		// Walk up from the parent: meeting this task means the new parent would sit under it.
+		for (let up = proj.tasks.get(rec.parent), hops = 0; up && up.parent !== undefined && hops < 100; up = proj.tasks.get(String(up.parent)), hops++) {
+			if (String(up.parent) === String(rec.id)) {
+				throw httpError(400, `task ${rec.parent} is already under ${rec.id}: that would make a loop`);
+			}
+		}
+	}
+	if (rec.links === null || (Array.isArray(rec.links) && !rec.links.length)) {
+		delete rec.links;
+	}
+	if (rec.links !== undefined) {
+		if (!Array.isArray(rec.links)) {
+			throw httpError(400, 'links must be an array of {id, rel}');
+		}
+		const seen = new Set();
+		rec.links = rec.links.map((l) => {
+			const link = typeof l === 'string' || typeof l === 'number' ? { id: String(l), rel: 'relates' } : { id: String((l || {}).id ?? ''), rel: String((l || {}).rel || 'relates') };
+			if (!LINK_RELS.includes(link.rel)) {
+				throw httpError(400, `link rel must be one of ${LINK_RELS.join(', ')}`);
+			}
+			if (link.id === String(rec.id)) {
+				throw httpError(400, 'a task cannot link to itself');
+			}
+			if (!proj.tasks.has(link.id)) {
+				throw httpError(400, `link: no task ${link.id}`);
+			}
+			return link;
+		}).filter((l) => !seen.has(`${l.rel}:${l.id}`) && seen.add(`${l.rel}:${l.id}`));
+	}
+}
+
+// A task with the other side of its relations added, for GET /tasks/<id>: its children, what it blocks / is blocked by,
+// and what relates to it, each with a title and column so a reader need not fetch them.
+function taskWithRelations(proj, t) {
+	const brief = (x) => ({ id: x.id, title: x.title, status: x.status });
+	const out = { ...t };
+	const children = [...proj.tasks.values()].filter((x) => x.parent !== undefined && String(x.parent) === String(t.id));
+	if (children.length) {
+		out.children = children.map(brief);
+	}
+	const related = [];
+	for (const l of t.links || []) {
+		const x = proj.tasks.get(l.id);
+		related.push({ id: l.id, rel: l.rel === 'blocks' ? 'blocks' : 'relates', ...(x ? brief(x) : {}) });
+	}
+	for (const x of proj.tasks.values()) {
+		for (const l of x.links || []) {
+			// Two tasks that each list the other as "relates" are one relation, shown once.
+			if (l.id === String(t.id) && !(l.rel !== 'blocks' && related.some((r) => r.id === x.id && r.rel === 'relates'))) {
+				related.push({ ...brief(x), rel: l.rel === 'blocks' ? 'blocked-by' : 'relates' });
+			}
+		}
+	}
+	if (related.length) {
+		out.related = related;
+	}
+	return out;
 }
 
 function upsertTask(proj, body, actor, { create = true, update = true } = {}) {
@@ -655,6 +748,7 @@ function upsertTask(proj, body, actor, { create = true, update = true } = {}) {
 		}
 		const rec = { ...existing };
 		applyTaskFields(rec, body);
+		checkTaskLinks(proj, rec);
 		if (body.note) {
 			rec.log = [...(rec.log || []), { at: now(), by: actor, text: String(body.note) }];
 			ensureLogIds(rec);
@@ -677,6 +771,7 @@ function upsertTask(proj, body, actor, { create = true, update = true } = {}) {
 	}
 	const rec = { id, title: '', state: 'open', created: now(), updated: now(), version: 1, log: [] };
 	applyTaskFields(rec, body);
+	checkTaskLinks(proj, rec);
 	if (body.note) {
 		rec.log.push({ at: now(), by: actor, text: String(body.note) });
 		ensureLogIds(rec);
@@ -1515,10 +1610,12 @@ function getProject(slug) {
 }
 
 function projectSummary(p) {
-	const counts = { todo: 0, active: 0, done: 0, inbox: inboxOf(p).length, waiting: 0, docs: p.docs.size, reports: reports.newCount(p) };
+	const counts = { todo: 0, active: 0, waitingTasks: 0, done: 0, inbox: inboxOf(p).length, waiting: 0, docs: p.docs.size, reports: reports.newCount(p) };
 	counts.archived = 0;
 	for (const t of p.tasks.values()) {
-		counts[t.status] = (counts[t.status] || 0) + 1;
+		// `waiting` already counts hand-offs waiting on the user, so tasks in the Waiting column go under their own name.
+		const key = t.status === 'waiting' ? 'waitingTasks' : t.status;
+		counts[key] = (counts[key] || 0) + 1;
 		counts.archived += isArchived(t) ? 1 : 0;
 	}
 	for (const h of p.handoffs.values()) {
@@ -2056,6 +2153,12 @@ async function route(req, res) {
 					return send(res, 200, projectSummary(proj));
 				}
 			}
+			if (b === 'search' && method === 'GET') {
+				return send(res, 200, searchBoard(proj, url.searchParams.get('q'), { limit: url.searchParams.get('limit'), handoffState }));
+			}
+			if (b === 'stale' && method === 'GET') {
+				return send(res, 200, staleBoard(proj, url.searchParams.get('days') ?? 7, { handoffState }));
+			}
 			if (b === 'tasks') {
 				if (!id && method === 'GET') {
 					let list = [...proj.tasks.values()];
@@ -2121,7 +2224,7 @@ async function route(req, res) {
 						}
 						const needed = neededByMap(slug)[id];
 						const view = taskView(t, url.searchParams);
-						return send(res, 200, needed ? { ...view, neededBy: needed } : view);
+						return send(res, 200, taskWithRelations(proj, needed ? { ...view, neededBy: needed } : view));
 					}
 					if (method === 'PATCH' || method === 'PUT') {
 						return send(res, 200, taskView(upsertTask(proj, { ...(await readBody(req)), id }, actor, { create: method === 'PUT' }), new URLSearchParams()));
@@ -2429,6 +2532,14 @@ async function route(req, res) {
 	if (parts[0] === 'onboard' && method === 'GET') {
 		const slug = parts[1] || null;
 		const proj = slug ? projects.get(slug) || null : null;
+		if (parts[2] === 'short' || parts[1] === 'short') {
+			const sheet = shortOnboardingText({ base: baseUrl(req), slug: parts[1] === 'short' ? null : slug, cliVersion: info && info.version });
+			// pb asks for JSON: its request helper treats a non-JSON answer as "not the API" and tries the LAN address.
+			if (url.searchParams.get('format') === 'json') {
+				return send(res, 200, { text: sheet });
+			}
+			return send(res, 200, sheet, { 'Content-Type': 'text/markdown; charset=utf-8' });
+		}
 		return send(res, 200, onboardingText({ base: baseUrl(req), slug, project: proj ? proj.meta : null, root: CLIENT_ROOT, projects: [...projects.values()].map((p) => p.meta), rules: rulesMarkdown(), cliVersion: info && info.version }), { 'Content-Type': 'text/markdown; charset=utf-8' });
 	}
 	if (method === 'GET') {

@@ -1036,7 +1036,7 @@ function renderTasks() {
 		return;
 	}
 	const filter = $('#task-filter').value.trim().toLowerCase();
-	const tasks = [...state.tasks.values()].filter((t) => !filter || `${t.id} ${t.title} ${t.owner} ${t.state} ${t.branch}`.toLowerCase().includes(filter));
+	const tasks = [...state.tasks.values()].filter((t) => !filter || `${t.id} ${t.title} ${t.owner} ${t.state} ${t.branch} ${t.waitingOn || ''}`.toLowerCase().includes(filter));
 	for (const col of $$('.column')) {
 		const status = col.dataset.status;
 		let items = tasks.filter((t) => t.status === status);
@@ -1107,10 +1107,12 @@ function neededBy(t) {
 function renderTaskCard(t) {
 	// Finished work stays listed in the drawer; the card tag is for what someone is still waiting on.
 	const from = t.status === 'done' ? [] : [...new Set(neededBy(t).map((w) => w.from))];
+	const waitsOn = t.status === 'waiting' && t.waitingOn ? `<span class="tag waiting-on" title="What this waits on">${esc(t.waitingOn)}</span>` : '';
+	const sub = t.parent !== undefined ? `<span class="tag" title="A subtask of #${esc(t.parent)}">under #${esc(t.parent)}</span>` : '';
 	const needed = from.length ? `<span class="tag needed" title="${esc(neededBy(t).map((w) => `${w.from}${w.why ? `: ${w.why}` : ''}`).join('\n'))}">needed by ${esc(from.join(', '))}</span>` : '';
 	const n = el(`<div class="task" tabindex="0">
 		<div class="thead"><button type="button" class="collapse" aria-expanded="true" title="Collapse to the title"></button><span class="tid">#${esc(t.id)}</span><span class="ttitle">${esc(t.title)}</span></div>
-		<div class="tmeta"><span class="state" title="${esc(t.state)}">${esc(t.state || t.status)}</span>${t.owner ? `<span>${esc(t.owner)}</span>` : ''}<span>${esc(ago(t.updated))}</span>${needed}</div>
+		<div class="tmeta"><span class="state" title="${esc(t.state)}">${esc(t.state || t.status)}</span>${t.owner ? `<span>${esc(t.owner)}</span>` : ''}<span>${esc(ago(t.updated))}</span>${sub}${needed}${waitsOn}</div>
 	</div>`);
 	const key = `t:${t.id}`;
 	setCollapsed(n, isCollapsed(key));
@@ -1134,6 +1136,30 @@ function renderTaskCard(t) {
 // How many log entries the task panel shows before "Show earlier entries".
 const LOG_SHOWN = 20;
 
+const COLUMN_NAMES = { todo: 'Not started', active: 'Being worked on', waiting: 'Waiting on a person', done: 'Complete' };
+
+// The task panel's list of related tasks, each a link that opens that task: its parent, its subtasks, and what it blocks,
+// is blocked by or relates to. Worked out from the tasks the page already holds, so it stays right as they change; a
+// task that is gone shows as its bare number.
+function taskLinksHtml(t) {
+	const all = [...state.tasks.values()];
+	const id = String(t.id);
+	const item = (x, rel) => {
+		const known = state.tasks.get(String(x));
+		return `<li><a class="task-link" href="#" data-task="${esc(x)}">#${esc(x)} ${known ? esc(known.title) : ''}</a>${known ? `<span class="lstatus">${esc(COLUMN_NAMES[known.status] || '')}</span>` : ''}${rel ? `<span class="lstatus">${esc(rel)}</span>` : ''}</li>`;
+	};
+	const groups = [
+		['Part of', t.parent !== undefined ? [item(t.parent)] : []],
+		['Subtasks', all.filter((x) => x.parent !== undefined && String(x.parent) === id).map((x) => item(x.id))],
+		['Blocks', (t.links || []).filter((l) => l.rel === 'blocks').map((l) => item(l.id))],
+		['Blocked by', all.filter((x) => (x.links || []).some((l) => l.rel === 'blocks' && String(l.id) === id)).map((x) => item(x.id))],
+		['Related', [...(t.links || []).filter((l) => l.rel !== 'blocks').map((l) => String(l.id)),
+			...all.filter((x) => (x.links || []).some((l) => l.rel !== 'blocks' && String(l.id) === id)).map((x) => String(x.id))]
+			.filter((x, i, a) => a.indexOf(x) === i).map((x) => item(x))],
+	].filter(([, rows]) => rows.length);
+	return groups.length ? `<div class="task-links">${groups.map(([name, rows]) => `<h3>${esc(name)}</h3><ul>${rows.join('')}</ul>`).join('')}</div>` : '';
+}
+
 async function openTask(id, refresh = false) {
 	state.openTask = id;
 	if (!refresh) {
@@ -1156,7 +1182,7 @@ async function openTask(id, refresh = false) {
 	}
 	const drawer = $('#drawer');
 	$('#drawer-title').textContent = `#${t.id} ${t.title}`;
-	const kv = [['Column', { todo: 'Not started', active: 'Being worked on', done: 'Complete' }[t.status]], ['State', t.state], ['Owner', t.owner], ['Claimed', t.claimed],
+	const kv = [['Column', COLUMN_NAMES[t.status]], ['State', t.state], ['Waiting on', t.status === 'waiting' ? t.waitingOn : ''], ['Owner', t.owner], ['Claimed', t.claimed],
 		['Branch', t.branch], ['Results', t.results], ['Needs', t.needs], ['Needed by', neededBy(t).map((w) => `${w.from}${w.until !== 'done' ? ` (until ${w.until})` : ''}${w.why ? `: ${w.why}` : ''} (checked ${ago(w.lastCheck)})`).join('\n')],
 		['File', t.file], ['Updated', t.updated ? `${new Date(t.updated).toLocaleString()} (${ago(t.updated)})` : '']]
 		.filter(([, v]) => v).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
@@ -1170,9 +1196,9 @@ async function openTask(id, refresh = false) {
 	const logTools = [cutAt ? `<button type="button" class="link" id="log-earlier">Show ${cutAt} earlier entr${cutAt === 1 ? 'y' : 'ies'}</button>` : '',
 		hiddenCount ? `<button type="button" class="link" id="log-hidden">${state.logHidden ? 'Hide' : 'Show'} ${hiddenCount} hidden entr${hiddenCount === 1 ? 'y' : 'ies'}</button>` : ''].filter(Boolean).join(' ');
 	const summary = `<div class="summary"><div class="summary-head"><strong>Summary</strong> <button type="button" class="link" id="edit-summary">${t.summary ? 'edit' : 'add a summary'}</button></div>${t.summary ? `<div class="md">${md(t.summary)}</div>` : '<p class="hint">Where it stands, what was decided, what is left: read before the log.</p>'}</div>`;
-	$('#drawer-body').innerHTML = `<dl class="kv">${kv}</dl>
+	$('#drawer-body').innerHTML = `<dl class="kv">${kv}</dl>${taskLinksHtml(t)}
 		<div class="edit-row"><input name="state" value="${esc(t.state)}" aria-label="State"><button type="button" id="save-state">Set state</button>
-		<select id="set-status" aria-label="Column"><option value="">Column from state</option><option value="todo">Not started</option><option value="active">Being worked on</option><option value="done">Complete</option></select></div>
+		<select id="set-status" aria-label="Column"><option value="">Column from state</option><option value="todo">Not started</option><option value="active">Being worked on</option><option value="waiting">Waiting on a person</option><option value="done">Complete</option></select></div>
 		${summary}
 		${log || logTools ? `<div class="log">${logTools ? `<div class="logtools">${logTools}</div>` : ''}${log}</div>` : ''}
 		<div class="md">${t.body ? md(t.body) : '<p class="hint">No details.</p>'}</div>`;
@@ -1227,6 +1253,12 @@ async function openTask(id, refresh = false) {
 				}
 			});
 		}
+	}
+	for (const a of $$('a.task-link', drawer)) {
+		a.addEventListener('click', (e) => {
+			e.preventDefault();
+			openTask(a.dataset.task);
+		});
 	}
 	$('#save-state').addEventListener('click', () => {
 		const body = { state: $('input[name="state"]', drawer).value };
