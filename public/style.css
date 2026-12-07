@@ -368,3 +368,9 @@ body.present[data-format="html"] .doc-frame { height: calc(100vh - 58px); border
 body.present[data-format="csv"] .doc-table { max-height: calc(100vh - 70px); padding: 8px; }
 body.present[data-format="svg"] .doc-svg { padding: 16px; }
 body.present[data-format="svg"] .doc-svg img { max-height: calc(100vh - 90px); }
+
+/* A limited token's scopes: one row of ticks under the name and project, not a column of stacked boxes. */
+#token-scopes { display: flex; flex-basis: 100%; flex-wrap: wrap; align-items: center; gap: 4px 14px; order: 1; }
+#token-scopes[hidden] { display: none; }
+#token-scopes label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+#token-scopes input { width: auto; flex: none; margin: 0; }
