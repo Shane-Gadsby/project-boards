@@ -92,10 +92,11 @@ A signed-in browser only: never an app token, and never with logins turned off.
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| GET | `{p}/tasks` | `?status=todo\|active\|done`; `&full=1` to include `body` and `log` | array of tasks; a task another project waits on also has `neededBy` ([Dependencies](#dependencies)) |
+| GET | `{p}/tasks` | `?status=todo\|active\|done`; `&full=1` to include `body` and `log` | array of tasks; a task another project waits on also has `neededBy` ([Dependencies](#dependencies)). Done tasks untouched for 30 days (`PB_ARCHIVE_DAYS`) are archived and left out: `&archived=1` includes them, `&q=text` searches every task (id, title, state, owner, branch, summary, tags, body, log), `&meta=1` returns `{tasks, archived}` with how many were left out |
 | POST | `{p}/tasks` | task fields; `id` optional (next number); `title` required | 201 the task; 409 if the id exists |
 | POST | `{p}/tasks/import` | `{tasks: [...]}` or an array | `{created, updated, unchanged, errors: [{id, error}]}`. Upserts by `id`; a record whose given fields all equal the stored ones counts as unchanged and is not rewritten. |
-| GET | `{p}/tasks/{id}` | | the task, with `body`, `log` and `neededBy` if any |
+| GET | `{p}/tasks/{id}` | | the task, with `summary`, `body`, `log` and `neededBy` if any. `?logTail=N` keeps the newest N log entries (`logTotal` says how many there were); hidden entries are left out (`logHidden` counts them) unless `?hidden=1` |
+| PATCH, DELETE | `{p}/tasks/{id}/log/{entry}` | PATCH `{text?, hidden?}` edits (marks `edited`) or hides/unhides one log entry; DELETE removes it. Entry ids are the `id` of each `log` item (old entries get one from their time and author). Each is a `task` event (`log-edit`, `log-hide`, `log-unhide`, `log-remove`) carrying the entry as it was | the entry, or `{removed}` |
 | PATCH | `{p}/tasks/{id}` | any task fields; `note` appends `{at, by, text}` to `log`; `ifVersion` | the task; 404 if missing |
 | PUT | `{p}/tasks/{id}` | as PATCH, creating the task if missing | the task |
 | DELETE | `{p}/tasks/{id}` | | `{deleted: id}` |
@@ -113,6 +114,7 @@ column (unless locked); `statusLocked: false` unlocks and re-derives. See [data-
 | GET | `{p}/handoffs/{id}` | | the hand-off with `state` |
 | PATCH | `{p}/handoffs/{id}` | hand-off fields; `ifVersion` | the hand-off |
 | DELETE | `{p}/handoffs/{id}` | | `{deleted: id}` |
+| POST | `{p}/handoffs/withdraw` | `{ids: [...]}` or `{allPending: true, before?: date}`, `note?` | `{withdrawn: [ids], skipped: [{id, why}]}`. Hand-offs nobody has answered get `withdrawnAt`, `ackedAt`, `ackNote` and `visible: false`, so they read as `acted`; answered ones are skipped. Info notes are not taken by `allPending` |
 | POST | `{p}/handoffs/{id}/answer` | the user's answer: `{answer?, note?}` (`answer: null` clears it), for steps `{step: <index>, state?: "good"\|"blocked"\|"work"\|null, note?}`, or `{clear: true}` for all of it. With nothing left the hand-off is `pending` again and stays in the inbox until acknowledged | the hand-off; always recorded as the user |
 | POST | `{p}/handoffs/{id}/ack` | `{note?, hide?}` | the hand-off; sets `ackedAt` (and `ackNote`; `hide` sets `visible: false`) |
 | POST | `{p}/message` | `{text, lane?}` | 201 a `message` hand-off from the user |

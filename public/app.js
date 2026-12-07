@@ -159,7 +159,7 @@ async function selectProject(slug) {
 
 // Fill state from the server. False if the user moved to another project while this was loading.
 async function loadProject(slug) {
-	const [project, tasks, handoffs, watchers, docs, reports] = await Promise.all([api('GET', P()), api('GET', P('/tasks')), api('GET', P(`/handoffs?acted=${ACTED_SHOWN}`)),
+	const [project, tasks, handoffs, watchers, docs, reports] = await Promise.all([api('GET', P()), api('GET', P('/tasks?meta=1')), api('GET', P(`/handoffs?acted=${ACTED_SHOWN}`)),
 		api('GET', P('/watchers')), api('GET', P('/docs')), api('GET', P('/reports'))]);
 	if (slug !== state.slug) {
 		return false;
@@ -170,7 +170,10 @@ async function loadProject(slug) {
 	state.neededBy = watchers.neededBy || {};
 	state.docs = new Map(docs.map((d) => [String(d.id), d]));
 	// The list leaves task bodies out; keep the ones already fetched.
-	state.tasks = new Map(tasks.map((t) => [String(t.id), { ...t, body: t.body ?? known.get(String(t.id))?.body }]));
+	// Done tasks untouched for a month are not in the list; the done column has a search for them.
+	state.tasks = new Map(tasks.tasks.map((t) => [String(t.id), { ...t, body: t.body ?? known.get(String(t.id))?.body }]));
+	state.archivedTasks = tasks.archived;
+	state.olderTasks = null;
 	// Only the newest finished hand-offs come with the board; the search below the list asks the server for older ones.
 	state.handoffs = new Map(handoffs.handoffs.map((h) => [String(h.id), h]));
 	state.actedTotal = handoffs.actedTotal;
@@ -1056,7 +1059,44 @@ function renderTasks() {
 			$('.col-cards', col).replaceChildren(el('<div class="none">None.</div>'));
 		}
 	}
+	renderOlder();
 	renderHeader();
+}
+
+// Older finished tasks (archived on the server) are not loaded with the board; this box asks the server for matches,
+// the same way the finished hand-offs' search does. Results sit under the column and are not added to the board.
+async function searchOlder() {
+	const q = $('#older-filter').value.trim();
+	if (!q) {
+		state.olderTasks = null;
+		renderOlder();
+		return;
+	}
+	if (state.olderTasks && state.olderTasks.q === q) {
+		return;
+	}
+	const r = await api('GET', P(`/tasks?meta=1&q=${encodeURIComponent(q)}`)).catch(() => null);
+	if (r && $('#older-filter').value.trim() === q) {
+		state.olderTasks = { q, tasks: r.tasks.filter((t) => !state.tasks.has(String(t.id))).sort((a, b) => ((a.updated || '') < (b.updated || '') ? 1 : -1)) };
+		renderOlder();
+	}
+}
+
+function renderOlder() {
+	const box = $('.older');
+	const n = state.archivedTasks || 0;
+	// Shown while there is something archived or a search is open, so it is there when needed and absent when not.
+	box.hidden = !n && !state.olderTasks;
+	$('#older-filter').placeholder = `Search ${n} older done task${n === 1 ? '' : 's'}`;
+	const r = state.olderTasks;
+	const shown = r ? r.tasks.slice(0, 50) : [];
+	const cards = $('.older-cards', box);
+	renderKeyed(cards, shown, (t) => String(t.id), (t) => `${t.version}`, renderTaskCard);
+	if (r && !shown.length) {
+		cards.replaceChildren(el('<div class="none">No older task matches.</div>'));
+	} else if (r && r.tasks.length > shown.length) {
+		cards.append(el(`<div class="none">${r.tasks.length - shown.length} more: search for something narrower.</div>`));
+	}
 }
 
 function neededBy(t) {
@@ -1090,13 +1130,24 @@ function renderTaskCard(t) {
 	return n;
 }
 
+// How many log entries the task panel shows before "Show earlier entries".
+const LOG_SHOWN = 20;
+
 async function openTask(id, refresh = false) {
 	state.openTask = id;
+	if (!refresh) {
+		state.logAll = false;
+		state.logHidden = false;
+	}
 	let t = state.tasks.get(id);
 	if (!t || t.body === undefined || refresh) {
 		try {
-			t = await api('GET', P(`/tasks/${encodeURIComponent(id)}`));
-			state.tasks.set(id, t);
+			// hidden=1: the page gets the hidden log entries too, so they can be shown again or unhidden.
+			t = await api('GET', P(`/tasks/${encodeURIComponent(id)}?hidden=1`));
+			// A task from the older-tasks search is not put on the board: it would sit in the done column until a reload.
+			if (state.tasks.has(id)) {
+				state.tasks.set(id, t);
+			}
 		} catch (e) {
 			alert(e.message);
 			return;
@@ -1108,13 +1159,74 @@ async function openTask(id, refresh = false) {
 		['Branch', t.branch], ['Results', t.results], ['Needs', t.needs], ['Needed by', neededBy(t).map((w) => `${w.from}${w.until !== 'done' ? ` (until ${w.until})` : ''}${w.why ? `: ${w.why}` : ''} (checked ${ago(w.lastCheck)})`).join('\n')],
 		['File', t.file], ['Updated', t.updated ? `${new Date(t.updated).toLocaleString()} (${ago(t.updated)})` : '']]
 		.filter(([, v]) => v).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
-	const log = (t.log || []).map((l) => `<div>${esc(new Date(l.at).toLocaleString())} &middot; ${esc(l.by)}: ${esc(l.text)}</div>`).join('');
+	const entries = t.log || [];
+	const hiddenCount = entries.filter((l) => l.hidden).length;
+	// Hidden entries stay in the file but are out of the way; a long log shows its newest entries, the summary above it
+	// standing in for the rest.
+	const shownEntries = entries.filter((l) => state.logHidden || !l.hidden);
+	const cutAt = state.logAll ? 0 : Math.max(0, shownEntries.length - LOG_SHOWN);
+	const log = shownEntries.slice(cutAt).map((l) => `<div class="logrow${l.hidden ? ' is-hidden' : ''}" data-entry="${esc(l.id || '')}"><span class="logtext">${esc(new Date(l.at).toLocaleString())} &middot; ${esc(l.by)}: ${esc(l.text)}${l.edited ? ` <span class="hint">(edited ${esc(ago(l.edited))})</span>` : ''}${l.hidden ? ' <span class="hint">(hidden)</span>' : ''}</span>${l.id ? `<span class="logact"><button type="button" class="link" data-act="edit">edit</button><button type="button" class="link" data-act="hide">${l.hidden ? 'unhide' : 'hide'}</button><button type="button" class="link" data-act="remove">remove</button></span>` : ''}</div>`).join('');
+	const logTools = [cutAt ? `<button type="button" class="link" id="log-earlier">Show ${cutAt} earlier entr${cutAt === 1 ? 'y' : 'ies'}</button>` : '',
+		hiddenCount ? `<button type="button" class="link" id="log-hidden">${state.logHidden ? 'Hide' : 'Show'} ${hiddenCount} hidden entr${hiddenCount === 1 ? 'y' : 'ies'}</button>` : ''].filter(Boolean).join(' ');
+	const summary = `<div class="summary"><div class="summary-head"><strong>Summary</strong> <button type="button" class="link" id="edit-summary">${t.summary ? 'edit' : 'add a summary'}</button></div>${t.summary ? `<div class="md">${md(t.summary)}</div>` : '<p class="hint">Where it stands, what was decided, what is left: read before the log.</p>'}</div>`;
 	$('#drawer-body').innerHTML = `<dl class="kv">${kv}</dl>
 		<div class="edit-row"><input name="state" value="${esc(t.state)}" aria-label="State"><button type="button" id="save-state">Set state</button>
 		<select id="set-status" aria-label="Column"><option value="">Column from state</option><option value="todo">Not started</option><option value="active">Being worked on</option><option value="done">Complete</option></select></div>
-		${log ? `<div class="log">${log}</div>` : ''}
+		${summary}
+		${log || logTools ? `<div class="log">${logTools ? `<div class="logtools">${logTools}</div>` : ''}${log}</div>` : ''}
 		<div class="md">${t.body ? md(t.body) : '<p class="hint">No details.</p>'}</div>`;
 	$('#set-status').value = t.statusLocked ? t.status : '';
+	const taskUrl = P(`/tasks/${encodeURIComponent(t.id)}`);
+	const again = () => openTask(id, true);
+	$('#edit-summary').addEventListener('click', () => {
+		const box = $('.summary', drawer);
+		const ta = el('<textarea class="note" rows="5" aria-label="Summary"></textarea>');
+		ta.value = t.summary || '';
+		const save = el('<button type="button">Save summary</button>');
+		const cancel = el('<button type="button">Cancel</button>');
+		box.replaceChildren(el('<strong>Summary</strong>'), ta, el('<div class="edit-row"></div>'));
+		$('.edit-row', box).append(save, cancel);
+		ta.focus();
+		save.addEventListener('click', () => api('PATCH', taskUrl, { summary: ta.value }).then(again).catch((e) => alert(e.message)));
+		cancel.addEventListener('click', again);
+	});
+	if ($('#log-earlier')) {
+		$('#log-earlier').addEventListener('click', () => {
+			state.logAll = true;
+			again();
+		});
+	}
+	if ($('#log-hidden')) {
+		$('#log-hidden').addEventListener('click', () => {
+			state.logHidden = !state.logHidden;
+			again();
+		});
+	}
+	for (const row of $$('.logrow', drawer)) {
+		const entryUrl = `${taskUrl}/log/${encodeURIComponent(row.dataset.entry)}`;
+		const entry = entries.find((l) => l.id === row.dataset.entry);
+		for (const b of $$('button[data-act]', row)) {
+			b.addEventListener('click', () => {
+				const act = b.dataset.act;
+				if (act === 'remove') {
+					if (confirm('Remove this log entry for good? Hide keeps it.')) {
+						api('DELETE', entryUrl).then(again).catch((e) => alert(e.message));
+					}
+				} else if (act === 'hide') {
+					api('PATCH', entryUrl, { hidden: !entry.hidden }).then(again).catch((e) => alert(e.message));
+				} else {
+					const ta = el('<textarea class="note" rows="3" aria-label="Log entry"></textarea>');
+					ta.value = entry.text;
+					const save = el('<button type="button">Save</button>');
+					const cancel = el('<button type="button">Cancel</button>');
+					row.replaceChildren(ta, save, cancel);
+					ta.focus();
+					save.addEventListener('click', () => api('PATCH', entryUrl, { text: ta.value }).then(again).catch((e) => alert(e.message)));
+					cancel.addEventListener('click', again);
+				}
+			});
+		}
+	}
 	$('#save-state').addEventListener('click', () => {
 		const body = { state: $('input[name="state"]', drawer).value };
 		const st = $('#set-status').value;
@@ -2318,6 +2430,7 @@ document.addEventListener('keydown', (e) => {
 });
 $('#task-filter').addEventListener('input', debounce(renderTasks, 150));
 $('#done-filter').addEventListener('input', debounce(searchActed, 200));
+$('#older-filter').addEventListener('input', debounce(searchOlder, 250));
 $('.column[data-status="done"] .more').addEventListener('click', () => {
 	state.showAllDone = true;
 	renderTasks();

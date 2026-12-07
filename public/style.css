@@ -182,7 +182,23 @@ main { padding: 16px; max-width: 1500px; margin: 0 auto; }
 .md h1, .md h2, .md h3 { font-size: 15px; margin: 14px 0 6px; }
 .md table { border-collapse: collapse; font-size: 12.5px; }
 .md td, .md th { border: 1px solid var(--line); padding: 3px 6px; }
-.log { font-size: 12.5px; color: #4b5366; }
+.log { font-size: 12.5px; color: #4b5366; margin-bottom: 10px; }
+.logrow { display: flex; gap: 8px; justify-content: space-between; align-items: flex-start; padding: 1px 0; }
+.logrow textarea { flex: 1; }
+.logrow.is-hidden .logtext { opacity: 0.55; text-decoration: line-through; }
+.logtext { white-space: pre-wrap; word-break: break-word; }
+.logact { flex: none; display: none; gap: 6px; }
+.logrow:hover .logact, .logrow:focus-within .logact { display: flex; }
+.logtools { margin-bottom: 4px; display: flex; gap: 12px; }
+button.link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; font-size: 12px; }
+button.link:hover { text-decoration: underline; }
+.summary { background: var(--accent-soft); border-radius: 6px; padding: 8px 10px; margin: 10px 0; }
+.summary-head { display: flex; gap: 8px; align-items: baseline; }
+.summary .md { border-top: 0; padding-top: 2px; }
+.summary p.hint { margin: 2px 0 0; }
+.older { margin-top: 12px; border-top: 1px dashed var(--line); padding-top: 4px; }
+.older .filter { width: 100%; }
+.older-cards { display: grid; gap: 8px; }
 
 #rules { width: min(760px, 94vw); }
 #rules-list textarea { margin-bottom: 8px; }

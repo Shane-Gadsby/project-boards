@@ -157,7 +157,7 @@ function loadAll() {
 		const meta = normalizeProject(readJson(metaFile));
 		projects.set(slug, {
 			meta,
-			tasks: loadRecords(path.join(dir, 'tasks')),
+			tasks: new Map([...loadRecords(path.join(dir, 'tasks'))].map(([id, t]) => [id, ensureLogIds(t)])),
 			handoffs: loadRecords(path.join(dir, 'handoffs')),
 			docs: loadRecords(path.join(dir, 'docs')),
 			reports: loadRecords(path.join(dir, 'reports')),
@@ -446,6 +446,113 @@ function nextTaskId(proj) {
 	return String(max + 1);
 }
 
+// Log entries have an id so one can be edited, hidden or removed. Old entries have none: they get one made from when
+// and who wrote them, so it is the same on every load until the task is next saved and the id is kept in the file. Two
+// entries with the same time and author (a long list written in one second) get -2, -3 by their place in the log.
+function ensureLogIds(rec) {
+	if (!Array.isArray(rec.log)) {
+		return rec;
+	}
+	const seen = new Set(rec.log.map((l) => l.id).filter(Boolean));
+	for (const l of rec.log) {
+		if (!l.id) {
+			const base = crypto.createHash('sha1').update(`${l.at}|${l.by}`).digest('hex').slice(0, 6);
+			let id = base;
+			for (let n = 2; seen.has(id); n++) {
+				id = `${base}-${n}`;
+			}
+			seen.add(id);
+			l.id = id;
+		}
+	}
+	return rec;
+}
+
+// A task as a read returns it. Hidden log entries are kept in the file but left out, with how many; ?hidden=1 puts
+// them back. ?logTail=N keeps only the newest N entries (logTotal says how many there were), so a session that wants the
+// summary and the last few notes does not pay for a 40 KB log.
+function taskView(t, params) {
+	if (!Array.isArray(t.log)) {
+		return t;
+	}
+	let log = t.log;
+	const out = { ...t };
+	if (params.get('hidden') !== '1') {
+		log = log.filter((l) => !l.hidden);
+		if (log.length !== t.log.length) {
+			out.logHidden = t.log.length - log.length;
+		}
+	}
+	if (params.has('logTail')) {
+		const n = clampInt(params.get('logTail'), 0, 100000, log.length);
+		if (n < log.length) {
+			out.logTotal = log.length;
+			log = log.slice(log.length - n);
+		}
+	}
+	out.log = log;
+	return out;
+}
+
+// Edit, hide, unhide or remove one log entry. The history is the point of the log, so nothing here is silent: the task's
+// version moves, and the event line keeps the entry as it was.
+function changeLogEntry(proj, taskId, entryId, body, actor, remove) {
+	const t = proj.tasks.get(taskId);
+	if (!t) {
+		throw httpError(404, `no task ${taskId}`);
+	}
+	const log = (t.log || []).map((l) => ({ ...l }));
+	const i = log.findIndex((l) => l.id === entryId);
+	if (i < 0) {
+		throw httpError(404, `task ${taskId} has no log entry ${entryId}`);
+	}
+	if (body.ifVersion !== undefined && Number(body.ifVersion) !== t.version) {
+		throw httpError(409, `task ${taskId} is at version ${t.version}, not ${body.ifVersion}`);
+	}
+	const before = t.log[i];
+	let action;
+	if (remove) {
+		log.splice(i, 1);
+		action = 'log-remove';
+	} else {
+		const e = log[i];
+		if (body.text === undefined && body.hidden === undefined) {
+			throw httpError(400, 'send text (edit the entry) and/or hidden (true or false)');
+		}
+		if (body.text !== undefined) {
+			e.text = String(body.text);
+			e.edited = now();
+			action = 'log-edit';
+		}
+		if (body.hidden !== undefined) {
+			if (body.hidden) {
+				e.hidden = true;
+			} else {
+				delete e.hidden;
+			}
+			action = body.text !== undefined ? 'log-edit' : body.hidden ? 'log-hide' : 'log-unhide';
+		}
+	}
+	const rec = { ...t, log, updated: now(), version: t.version + 1 };
+	proj.tasks.set(taskId, rec);
+	saveRecord(proj, 'tasks', rec);
+	logEvent(proj, { type: 'task', action, actor, id: taskId, entry: before, record: rec });
+	return remove ? { removed: entryId } : log[i];
+}
+
+// Done tasks not touched for this many days are archived: left out of the board's task list, found by a search (the
+// page's "search older", ?q=) or asked for with ?archived=1. Nothing is moved or deleted.
+const ARCHIVE_DAYS = Number(process.env.PB_ARCHIVE_DAYS || 30);
+
+function isArchived(t) {
+	return t.status === 'done' && Date.now() - Date.parse(t.updated || t.created || 0) > ARCHIVE_DAYS * 86400000;
+}
+
+// Search covers what the list leaves out too (body, summary, log), since that is what an old task is remembered by.
+function taskMatches(t, q) {
+	return JSON.stringify([t.id, t.title, t.state, t.owner, t.branch, t.summary, t.tags, t.body, (t.log || []).filter((l) => !l.hidden).map((l) => l.text)]).toLowerCase().includes(q);
+}
+
 // What the state reads when the column is set by hand and the old state no longer fits it.
 const STATE_FOR_STATUS = { todo: 'open', active: 'in-progress', done: 'done' };
 
@@ -494,6 +601,7 @@ function upsertTask(proj, body, actor, { create = true, update = true } = {}) {
 		applyTaskFields(rec, body);
 		if (body.note) {
 			rec.log = [...(rec.log || []), { at: now(), by: actor, text: String(body.note) }];
+			ensureLogIds(rec);
 		}
 		rec.updated = now();
 		rec.version = existing.version + 1;
@@ -515,6 +623,7 @@ function upsertTask(proj, body, actor, { create = true, update = true } = {}) {
 	applyTaskFields(rec, body);
 	if (body.note) {
 		rec.log.push({ at: now(), by: actor, text: String(body.note) });
+		ensureLogIds(rec);
 	}
 	proj.tasks.set(id, rec);
 	saveRecord(proj, 'tasks', rec);
@@ -571,7 +680,7 @@ function mediaKind(m) {
 // would silently keep the old answer under the new question.
 const ASKED_FIELDS = ['kind', 'title', 'question', 'choices', 'steps'];
 // The user's side of a hand-off (and Claude's acknowledgement of it), which a reopen clears.
-const REPLY_FIELDS = ['answer', 'note', 'stepAnswers', 'replyMedia', 'answeredAt', 'userUpdatedAt', 'ackedAt', 'ackNote'];
+const REPLY_FIELDS = ['answer', 'note', 'stepAnswers', 'replyMedia', 'answeredAt', 'userUpdatedAt', 'ackedAt', 'ackNote', 'withdrawnAt'];
 
 // Global rules 1 and 2: a look shows the user the thing itself. Imported history is exempt.
 function requireLookMedia(rec, actor) {
@@ -834,6 +943,42 @@ function ackHandoff(proj, id, body) {
 	return rec;
 }
 
+// Withdraw hand-offs that no longer apply, many at once: each one nobody has answered yet is marked finished, hidden and
+// given a note, and stays findable in the finished list. One that has an answer is skipped (the answer is the user's, ack it).
+function withdrawHandoffs(proj, body, actor) {
+	const note = body.note ? String(body.note) : 'withdrawn: no longer applies';
+	const before = body.before ? Date.parse(body.before) : null;
+	if (before !== null && Number.isNaN(before)) {
+		throw httpError(400, `before: "${body.before}" is not a date`);
+	}
+	let targets;
+	if (Array.isArray(body.ids)) {
+		targets = body.ids.map(String);
+	} else if (body.allPending) {
+		// Info notes wait for an ack, not an answer, so they are left to `pb ack`.
+		targets = [...proj.handoffs.values()].filter((h) => handoffState(h) === 'pending' && h.kind !== 'info' && (before === null || Date.parse(h.created) < before)).map((h) => h.id);
+	} else {
+		throw httpError(400, 'send ids: [...] or allPending: true (with an optional before date)');
+	}
+	const out = { withdrawn: [], skipped: [] };
+	for (const id of targets) {
+		const h = proj.handoffs.get(id);
+		if (!h) {
+			out.skipped.push({ id, why: 'no such hand-off' });
+		} else if (handoffState(h) !== 'pending' || hasAnswer(h)) {
+			out.skipped.push({ id, why: `already ${handoffState(h)}` });
+		} else {
+			const at = now();
+			const rec = { ...h, withdrawnAt: at, ackedAt: at, ackNote: note, visible: false, updated: at, version: h.version + 1 };
+			proj.handoffs.set(id, rec);
+			saveRecord(proj, 'handoffs', rec);
+			logEvent(proj, { type: 'handoff', action: 'withdraw', actor, id, record: rec });
+			out.withdrawn.push(id);
+		}
+	}
+	return out;
+}
+
 // What the user has said that Claude has not acknowledged yet.
 function inboxOf(proj) {
 	const out = [];
@@ -847,6 +992,10 @@ function inboxOf(proj) {
 }
 
 function handoffState(h) {
+	// Withdrawn by Claude (it no longer applies) before the user answered: finished, though it never had an answer.
+	if (h.withdrawnAt && !h.userUpdatedAt) {
+		return 'acted';
+	}
 	if (h.kind === 'message') {
 		return h.ackedAt && h.ackedAt >= (h.userUpdatedAt || '') ? 'acted' : 'answered';
 	}
@@ -1149,8 +1298,10 @@ function getProject(slug) {
 
 function projectSummary(p) {
 	const counts = { todo: 0, active: 0, done: 0, inbox: inboxOf(p).length, waiting: 0, docs: p.docs.size, reports: reports.newCount(p) };
+	counts.archived = 0;
 	for (const t of p.tasks.values()) {
 		counts[t.status] = (counts[t.status] || 0) + 1;
+		counts.archived += isArchived(t) ? 1 : 0;
 	}
 	for (const h of p.handoffs.values()) {
 		if (h.visible !== false && handoffState(h) === 'pending' && h.kind !== 'info') {
@@ -1374,7 +1525,7 @@ async function route(req, res) {
 	const actor = authMode === 'required' ? (who && who.kind === 'session' ? 'user' : 'claude') : req.headers['x-pb-actor'] === 'user' ? 'user' : 'claude';
 
 	if (parts[0] === 'api') {
-		const [, a, slug, b, id, c] = parts;
+		const [, a, slug, b, id, c, d] = parts;
 		if (a === 'health' && method === 'GET') {
 			return send(res, 200, { ok: true, app: 'project-boards', version: VERSION, port: PORT, projects: projects.size, pid: process.pid, auth: authMode, cli: info ? info.version : null });
 		}
@@ -1594,11 +1745,20 @@ async function route(req, res) {
 					if (st) {
 						list = list.filter((t) => t.status === st);
 					}
-					if (url.searchParams.get('full') !== '1') {
-						list = list.map(({ body: _b, log: _l, ...rest }) => rest);
+					// Old finished tasks stay out of the board's list (see isArchived). ?q= searches all of them, and
+					// ?archived=1 asks for them all; ?meta=1 wraps the list as {tasks, archived} with how many were left out.
+					const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+					let archived = 0;
+					if (q) {
+						list = list.filter((t) => taskMatches(t, q));
+					} else if (url.searchParams.get('archived') !== '1') {
+						archived = list.filter(isArchived).length;
+						list = list.filter((t) => !isArchived(t));
 					}
+					list = url.searchParams.get('full') !== '1' ? list.map(({ body: _b, log: _l, ...rest }) => rest) : list.map((t) => taskView(t, url.searchParams));
 					const needed = neededByMap(slug);
-					return send(res, 200, list.map((t) => (needed[t.id] ? { ...t, neededBy: needed[t.id] } : t)));
+					list = list.map((t) => (needed[t.id] ? { ...t, neededBy: needed[t.id] } : t));
+					return send(res, 200, url.searchParams.get('meta') === '1' ? { tasks: list, archived } : list);
 				}
 				if (!id && method === 'POST') {
 					return send(res, 201, upsertTask(proj, await readBody(req), actor, { update: false }));
@@ -1625,6 +1785,10 @@ async function route(req, res) {
 					}
 					return send(res, 200, out);
 				}
+				// One log entry: PATCH {text, hidden} edits or hides it, DELETE removes it.
+				if (id && c === 'log' && d && (method === 'PATCH' || method === 'DELETE')) {
+					return send(res, 200, changeLogEntry(proj, id, d, method === 'PATCH' ? await readBody(req) : {}, actor, method === 'DELETE'));
+				}
 				if (id) {
 					const t = proj.tasks.get(id);
 					if (method === 'GET') {
@@ -1632,10 +1796,11 @@ async function route(req, res) {
 							throw httpError(404, `no task ${id}`);
 						}
 						const needed = neededByMap(slug)[id];
-						return send(res, 200, needed ? { ...t, neededBy: needed } : t);
+						const view = taskView(t, url.searchParams);
+						return send(res, 200, needed ? { ...view, neededBy: needed } : view);
 					}
 					if (method === 'PATCH' || method === 'PUT') {
-						return send(res, 200, upsertTask(proj, { ...(await readBody(req)), id }, actor, { create: method === 'PUT' }));
+						return send(res, 200, taskView(upsertTask(proj, { ...(await readBody(req)), id }, actor, { create: method === 'PUT' }), new URLSearchParams()));
 					}
 					if (method === 'DELETE') {
 						if (!t) {
@@ -1691,6 +1856,9 @@ async function route(req, res) {
 						}
 					}
 					return send(res, 200, out);
+				}
+				if (id === 'withdraw' && method === 'POST' && !c) {
+					return send(res, 200, withdrawHandoffs(proj, await readBody(req), actor));
 				}
 				if (id && !c) {
 					const h = proj.handoffs.get(id);
