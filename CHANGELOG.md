@@ -1,5 +1,65 @@
 # Changelog
 
+## 1.17.0 (2026-12-08)
+
+Fewer tokens per session, less bookkeeping, and an API that scripts can use. Includes 1.16.1, which was not released
+on its own.
+
+**Faster board**
+- The page loads in about a third of a second on a slow link where a long-lived board took over three: answers are
+  gzipped and cached (ETag), finished hand-offs load the newest 200 and search the rest on the server, and a huge
+  pasted log in one record no longer ships with every list (it comes when you open it). The event log keeps slim
+  lines and rotates at 5 MB.
+
+**Sessions**
+- `pb start`: login, settings, hand-over note, conventions, rules, inbox and active tasks with their next step, in one
+  call; `pb hook install` adds a SessionStart hook that prints it. `pb handover "<text>"` leaves a note for the next
+  session; tasks take `--next`. Project settings gain Conventions and a Hand-over note.
+- `pb done <id> "why" [--commit] [--media]`, `pb log <id> "text"`, `pb next`, several ids in one `pb update`,
+  `pb ack --all`, `pb ack <id> --to-task <task>` (the answer goes into the task's log, then it is acknowledged).
+- `pb tasks` lists what is left to do and counts the done ones (`--all`, `--grep`, `--tag`, `--owner`, `--since`,
+  `--fields`, `--limit`, `--quiet`); `pb handoffs` lists the pending ones with their age; writes print one line;
+  `pb help <command>`, `pb help --short`, `--max-chars N` on any command.
+- Task **summaries**, shown first on the page and by `pb task` (which then shows only the newest log entries). Log
+  entries can be edited, hidden or removed (`pb log edit|hide|unhide|rm`). Done tasks untouched for 30 days are
+  archived out of the lists and the board; the Complete column searches them.
+- `pb search <text>` looks through tasks (body and log), hand-offs and docs.
+
+**Hand-offs**
+- `pb look "title" a.png::caption ...`: a look in one call, with captions and Looks right / Change it, folders and
+  `--variant`. Video browsers cannot play (.mov, AV1, odd sizes) is converted to H.264 first when ffmpeg is there.
+- The board compares two or more images side by side with zoom kept in step, or two with a slider.
+- Audio files play as audio; videos say how to turn the sound on.
+- `pb ask --task <id>`: the user's answer is written into that task's log by the board. `pb handoffs withdraw`.
+  `pb ask --reopen` asks a finished one again.
+
+**Tasks**
+- A fourth column, **Waiting on a person** (`pb wait-on-user <id> "what"`), and `pb stale` for work gone quiet;
+  active tasks and old pending questions get a "stale" tag.
+- Subtasks (`--parent`) and links (`pb link a b --rel blocks|relates`), shown as links in the task panel.
+- Busy lanes, sub-agent slots (`pb slot take`) and task claims (`pb claim`) run out by themselves; a session named by
+  `$PB_SESSION` or `$CLAUDE_SESSION_ID` renews what it holds with every call. Expiries show as board events.
+- Task files and the board in step both ways: `pb sync-md <dir>` (with conflicts reported), `pb export-md`. A commit
+  that says `Board: <id>` (or `pb update <id> --commit`, `pb git-hook install`) lands in the task's log.
+
+**Docs**
+- `pb doc <id> --toc` and `--section "<heading>"` read and replace one section of a long doc.
+
+**For scripts**
+- `GET /changes?since=<seq>`, `pb changes`, and `pb sync` (a local copy brought up to date from it).
+- `?q=`, `?updatedSince=`, `?fields=`, `?limit=`/`?cursor=` on the task and hand-off lists.
+- `POST /batch` / `pb batch <file>`: tasks, notes, acks, hand-offs, busy lanes and docs in one request, all or
+  nothing. An `Idempotency-Key` header makes a retried create or batch answer the first result.
+- Limited tokens (Access > Make a token > Limited): read, tasks, hand-offs or docs, in one project or all.
+- Webhooks: `pb set --webhook <url>` posts each change.
+- `pb help --json`, `GET /onboard/<slug>/short`.
+
+**Fixed**
+- Saving project settings could write one project's settings onto another (a stale page after switching projects).
+- pb on an archived project said nothing about why writes failed; it now refuses them clearly.
+- pb's HTTPS fix (1.16.1) failed for uploads running side by side (`pb look`).
+- The "answer:  | note: ..." line in the inbox no longer prints empty parts.
+
 ## 1.16.1 (2026-12-08)
 
 - pb reaches the board through a local HTTPS proxy whose root the system trusts but Node does not (a home Caddy):
