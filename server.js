@@ -11,6 +11,7 @@ const { URL } = require('url');
 const { onboardingText } = require('./lib/onboarding');
 const { enrolText } = require('./lib/enrol');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { createAuth } = require('./lib/auth');
 const { depsText } = require('./lib/deps-guide');
 const { installScript, installPs1Script } = require('./lib/install');
@@ -254,14 +255,38 @@ function safeFileId(id) {
 	return String(id).replace(/[^A-Za-z0-9._-]/g, '_');
 }
 
-function logEvent(proj, ev) {
-	proj.seq += 1;
-	const line = { seq: proj.seq, at: now(), ...ev };
+// events.jsonl is a history for people, nothing reads it back. It used to hold the whole record on every change, log
+// and body included, so a task with a long log was copied again with each note (one board's file reached 25 MB). Now a
+// line holds the record without its body and log, plus the log entry this change added; the file rotates at 5 MB,
+// keeping one older file (events.1.jsonl).
+const EVENTS_MAX = Number(process.env.PB_EVENTS_MAX || 5 * 1024 * 1024);
+
+function eventLine(line) {
+	const r = line.record;
+	if (!r || (r.log === undefined && r.body === undefined)) {
+		return line;
+	}
+	const { log, body: _b, ...rest } = r;
+	const last = Array.isArray(log) && log.length ? log[log.length - 1] : null;
+	return { ...line, record: rest, ...(last && Math.abs(Date.parse(last.at) - Date.parse(r.updated)) < 1000 ? { logAdded: last } : {}) };
+}
+
+function appendEvent(slug, line) {
+	const file = path.join(projectDir(slug), 'events.jsonl');
 	try {
-		fs.appendFileSync(path.join(projectDir(proj.meta.slug), 'events.jsonl'), JSON.stringify(line) + '\n');
+		if (fs.existsSync(file) && fs.statSync(file).size > EVENTS_MAX) {
+			fs.renameSync(file, path.join(projectDir(slug), 'events.1.jsonl'));
+		}
+		fs.appendFileSync(file, JSON.stringify(eventLine(line)) + '\n');
 	} catch (e) {
 		console.error(`event log: ${e.message}`);
 	}
+}
+
+function logEvent(proj, ev) {
+	proj.seq += 1;
+	const line = { seq: proj.seq, at: now(), ...ev };
+	appendEvent(proj.meta.slug, line);
 	broadcast(proj.meta.slug, line);
 	if (ev.actor === 'user') {
 		if (ev.type === 'handoff' && ev.action === 'answer') {
@@ -595,6 +620,32 @@ function upsertHandoff(proj, body, actor) {
 }
 
 // Whether the user has said anything on this hand-off. Clearing the last of it makes it unanswered again.
+// A finished hand-off in the page's list, with any text over LIST_TEXT_MAX cut short and trimmed: true (GET
+// /handoffs/<id> has all of it). One session pasted a 7 MB log into a step note, which made the board slow to open.
+const LIST_TEXT_MAX = 20000;
+
+function trimForList(h) {
+	const cut = (v) => (typeof v === 'string' && v.length > LIST_TEXT_MAX ? `${v.slice(0, LIST_TEXT_MAX)}\n… (${v.length - LIST_TEXT_MAX} more characters)` : v);
+	let trimmed = false;
+	const out = { ...h };
+	for (const k of ['question', 'context', 'answer', 'note', 'ackNote']) {
+		if (cut(out[k]) !== out[k]) {
+			out[k] = cut(out[k]);
+			trimmed = true;
+		}
+	}
+	if (out.stepAnswers) {
+		out.stepAnswers = Object.fromEntries(Object.entries(out.stepAnswers).map(([i, a]) => {
+			if (a && cut(a.note) !== a.note) {
+				trimmed = true;
+				return [i, { ...a, note: cut(a.note) }];
+			}
+			return [i, a];
+		}));
+	}
+	return trimmed ? { ...out, trimmed: true } : h;
+}
+
 function hasAnswer(h) {
 	const said = (v) => String(v ?? '').trim() !== '';
 	return said(h.answer) || said(h.note) || (h.replyMedia || []).length > 0 || Object.values(h.stepAnswers || {}).some((s) => s && (s.state || said(s.note)));
@@ -913,14 +964,37 @@ function httpError(status, message) {
 	return e;
 }
 
+// Big boards send megabytes of JSON, so: gzip it when the client takes gzip, and give a successful GET an ETag, so a
+// reload of an unchanged list costs a 304. "private, no-cache" keeps it out of shared caches and checked every time.
+const GZIP_MIN = 2048;
+
 function send(res, status, body, headers = {}) {
 	const isText = typeof body === 'string';
-	res.writeHead(status, {
+	let buf = Buffer.from(isText ? body : JSON.stringify(body, null, '\t'));
+	const req = res.req;
+	const out = {
 		'Content-Type': isText ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8',
 		'Cache-Control': 'no-store',
 		...headers,
-	});
-	res.end(isText ? body : JSON.stringify(body, null, '\t'));
+	};
+	if (req && req.method === 'GET' && status === 200 && !headers['Cache-Control']) {
+		const etag = `"${crypto.createHash('sha1').update(buf).digest('base64url')}"`;
+		out['Cache-Control'] = 'private, no-cache';
+		out.ETag = etag;
+		if (req.headers['if-none-match'] === etag) {
+			res.writeHead(304, { 'Cache-Control': out['Cache-Control'], ETag: etag });
+			res.end();
+			return;
+		}
+	}
+	if (req && buf.length >= GZIP_MIN && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+		buf = zlib.gzipSync(buf, { level: 6 });
+		out['Content-Encoding'] = 'gzip';
+		out.Vary = 'Accept-Encoding';
+	}
+	out['Content-Length'] = buf.length;
+	res.writeHead(status, out);
+	res.end(buf);
 }
 
 function readBody(req, { raw = false, limit = MAX_BODY } = {}) {
@@ -1490,7 +1564,20 @@ async function route(req, res) {
 					if (st) {
 						list = list.filter((h) => h.state === st);
 					}
-					return send(res, 200, list.sort((x, y) => (x.order || 0) - (y.order || 0)));
+					const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+					if (q) {
+						list = list.filter((h) => JSON.stringify([h.id, h.title, h.question, h.answer, h.note]).toLowerCase().includes(q));
+					}
+					list.sort((x, y) => (x.order || 0) - (y.order || 0));
+					// ?acted=N (the page): everything still open, but only the newest N already acted on, and how many
+					// there are in all. Most of a busy board's hand-offs are long finished, and sending them all made it slow.
+					if (url.searchParams.has('acted')) {
+						const n = clampInt(url.searchParams.get('acted'), 0, 5000, 200);
+						const acted = list.filter((h) => h.state === 'acted').sort((x, y) => ((x.ackedAt || '') < (y.ackedAt || '') ? 1 : -1));
+						const keep = new Set(acted.slice(0, n));
+						return send(res, 200, { handoffs: list.filter((h) => h.state !== 'acted' || keep.has(h)).map((h) => (h.state === 'acted' ? trimForList(h) : h)), actedTotal: acted.length });
+					}
+					return send(res, 200, list);
 				}
 				if (!id && method === 'POST') {
 					return send(res, 201, upsertHandoff(proj, await readBody(req), actor));

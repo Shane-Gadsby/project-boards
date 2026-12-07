@@ -154,7 +154,7 @@ async function selectProject(slug) {
 
 // Fill state from the server. False if the user moved to another project while this was loading.
 async function loadProject(slug) {
-	const [project, tasks, handoffs, watchers, docs, reports] = await Promise.all([api('GET', P()), api('GET', P('/tasks')), api('GET', P('/handoffs')),
+	const [project, tasks, handoffs, watchers, docs, reports] = await Promise.all([api('GET', P()), api('GET', P('/tasks')), api('GET', P(`/handoffs?acted=${ACTED_SHOWN}`)),
 		api('GET', P('/watchers')), api('GET', P('/docs')), api('GET', P('/reports'))]);
 	if (slug !== state.slug) {
 		return false;
@@ -166,7 +166,10 @@ async function loadProject(slug) {
 	state.docs = new Map(docs.map((d) => [String(d.id), d]));
 	// The list leaves task bodies out; keep the ones already fetched.
 	state.tasks = new Map(tasks.map((t) => [String(t.id), { ...t, body: t.body ?? known.get(String(t.id))?.body }]));
-	state.handoffs = new Map(handoffs.map((h) => [String(h.id), h]));
+	// Only the newest finished hand-offs come with the board; the search below the list asks the server for older ones.
+	state.handoffs = new Map(handoffs.handoffs.map((h) => [String(h.id), h]));
+	state.actedTotal = handoffs.actedTotal;
+	state.actedSearch = null;
 	return true;
 }
 
@@ -240,9 +243,16 @@ function connectEvents(reconnecting = false) {
 			}
 		} else if (ev.type === 'handoff') {
 			if (ev.action === 'delete') {
+				const gone = state.handoffs.get(String(ev.id));
+				if (gone && handoffState(gone) === 'acted') {
+					state.actedTotal -= 1;
+				}
 				state.handoffs.delete(String(ev.id));
 			} else {
-				state.handoffs.set(String(ev.id), { ...ev.record, state: handoffState(ev.record) });
+				const before = state.handoffs.get(String(ev.id));
+				const st = handoffState(ev.record);
+				state.actedTotal += (st === 'acted') - Boolean(before && handoffState(before) === 'acted');
+				state.handoffs.set(String(ev.id), { ...ev.record, state: st });
 			}
 			scheduleRender('handoffs');
 		} else if (ev.type === 'doc') {
@@ -507,6 +517,27 @@ function lanes() {
 	return (state.project && state.project.lanes) || [];
 }
 
+// How many finished hand-offs the board loads and draws; older ones come from a search.
+const ACTED_SHOWN = 200;
+
+async function searchActed() {
+	const q = $('#done-filter').value.trim().toLowerCase();
+	renderHandoffs();
+	if (!q || (state.actedSearch && state.actedSearch.q === q)) {
+		return;
+	}
+	const r = await api('GET', P(`/handoffs?state=acted&acted=${ACTED_SHOWN}&q=${encodeURIComponent(q)}`)).catch(() => null);
+	if (r && $('#done-filter').value.trim().toLowerCase() === q) {
+		for (const h of r.handoffs) {
+			if (!state.handoffs.has(String(h.id))) {
+				state.handoffs.set(String(h.id), h);
+			}
+		}
+		state.actedSearch = { q, more: r.actedTotal > r.handoffs.length };
+		renderHandoffs();
+	}
+}
+
 function renderHandoffs() {
 	renderNotify();
 	handoffsDeferred = false;
@@ -526,7 +557,9 @@ function renderHandoffs() {
 	const waiting = visible.filter((h) => h.state === 'pending').sort(byOrder);
 	const answered = all.filter((h) => h.state === 'answered').sort((a, b) => (a.userUpdatedAt < b.userUpdatedAt ? 1 : -1));
 	const filter = $('#done-filter').value.trim().toLowerCase();
-	const acted = all.filter((h) => h.state === 'acted' && (!filter || JSON.stringify([h.id, h.title, h.question, h.answer, h.note]).toLowerCase().includes(filter)))
+	const matches = (h) => !filter || JSON.stringify([h.id, h.title, h.question, h.answer, h.note]).toLowerCase().includes(filter);
+	// A search also covers the finished hand-offs the board did not load: searchActed fetches them into state.handoffs.
+	const acted = all.filter((h) => h.state === 'acted' && matches(h))
 		.sort((a, b) => ((a.ackedAt || '') < (b.ackedAt || '') ? 1 : -1));
 
 	// Waiting: one column per lane (plus "Shared" for items without one), or a single list.
@@ -562,9 +595,9 @@ function renderHandoffs() {
 		$('#answered').replaceChildren(el('<div class="none">Nothing waiting on Claude.</div>'));
 	}
 	$('#count-answered').textContent = answered.length ? `(${answered.length})` : '';
-	const shown = acted.slice(0, 200);
-	renderKeyed($('#acted'), shown, (h) => h.id, (h) => `${h.version}:${h.state}`, renderHandoffCard);
-	$('#count-acted').textContent = `(${all.filter((h) => h.state === 'acted').length})`;
+	const shown = acted.slice(0, ACTED_SHOWN);
+	renderKeyed($('#acted'), shown, (h) => h.id, (h) => `${h.version}:${h.state}:${h.trimmed ? 'cut' : ''}`, renderHandoffCard);
+	$('#count-acted').textContent = `(${filter && state.actedSearch && state.actedSearch.q === filter ? `${acted.length}${state.actedSearch.more ? '+' : ''} of ` : ''}${state.actedTotal ?? all.filter((h) => h.state === 'acted').length})`;
 }
 
 function statusLine(h) {
@@ -620,7 +653,19 @@ function renderHandoffCard(h) {
 		};
 		html += `<div class="media${videos ? ' has-video' : ''}">${h.media.map(figure).join('')}${videos > 1 ? `<button type="button" class="compare">Compare the ${videos} videos side by side</button>` : ''}</div>`;
 	}
+	if (h.trimmed) {
+		html += '<button type="button" class="untrim">Some of this was too long to load with the board: show all of it</button>';
+	}
 	n.innerHTML = html;
+	if (h.trimmed) {
+		$('.untrim', n).addEventListener('click', async () => {
+			const full = await api('GET', P(`/handoffs/${encodeURIComponent(h.id)}`)).catch((e) => alert(e.message));
+			if (full) {
+				state.handoffs.set(String(h.id), full);
+				renderHandoffs();
+			}
+		});
+	}
 
 	if (h.kind === 'choice' || h.kind === 'look') {
 		const box = el('<div class="choices"></div>');
@@ -715,8 +760,11 @@ function saveCollapsed(id, on) {
 		} else {
 			ids.delete(id);
 		}
-		// Forget hand-offs that are gone, so the list does not grow for ever.
-		all[state.slug] = [...ids].filter((x) => (x.startsWith('t:') ? state.tasks.has(x.slice(2)) : state.handoffs.has(x)));
+		// Forget tasks that are gone, so the list does not grow for ever. Old finished hand-offs are not loaded with the
+		// board, so for those keep the newest 500 instead.
+		const kept = [...ids].filter((x) => !x.startsWith('t:') || state.tasks.has(x.slice(2)));
+		const hs = kept.filter((x) => !x.startsWith('t:'));
+		all[state.slug] = kept.filter((x) => x.startsWith('t:') || hs.indexOf(x) >= hs.length - 500);
 		localStorage.setItem('pb.collapsed', JSON.stringify(all));
 	} catch {
 		// Storage can be unavailable: the card still collapses until the page is reloaded.
@@ -1182,7 +1230,7 @@ $('#restore-project').addEventListener('click', () => setArchived(false).catch((
 $('#open-delete-project').addEventListener('click', () => {
 	const n = (count, word) => `${count || 0} ${word}${count === 1 ? '' : 's'}`;
 	$('#delete-project-name').textContent = state.project.name;
-	$('#delete-project-counts').textContent = `${n(state.tasks.size, 'task')}, ${n(state.handoffs.size, 'hand-off')}, ${n(state.docs.size, 'doc')} and ${n(state.reports.size, 'report')}`;
+	$('#delete-project-counts').textContent = `${n(state.tasks.size, 'task')}, ${n([...state.handoffs.values()].filter((h) => handoffState(h) !== 'acted').length + (state.actedTotal || 0), 'hand-off')}, ${n(state.docs.size, 'doc')} and ${n(state.reports.size, 'report')}`;
 	$('#delete-project-slug').textContent = state.slug;
 	$('#delete-project-form').confirm.value = '';
 	$('#delete-project-confirm').disabled = true;
@@ -2227,7 +2275,7 @@ document.addEventListener('keydown', (e) => {
 	}
 });
 $('#task-filter').addEventListener('input', debounce(renderTasks, 150));
-$('#done-filter').addEventListener('input', debounce(renderHandoffs, 150));
+$('#done-filter').addEventListener('input', debounce(searchActed, 200));
 $('.column[data-status="done"] .more').addEventListener('click', () => {
 	state.showAllDone = true;
 	renderTasks();
