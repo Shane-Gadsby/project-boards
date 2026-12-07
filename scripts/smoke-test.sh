@@ -112,7 +112,7 @@ curl -fsS -X POST "$BASE/api/projects/demo/handoffs/set/answer" -H "$J" -H 'X-PB
 check "the whole set" "$PB" inbox
 has "is in the inbox" "] set "
 check "hook install" "$PB" hook install
-check "settings written" grep -q '" hook"' "$WORK/repo/.claude/settings.local.json"
+check "settings written" grep -q '"command": "pb hook"' "$WORK/repo/.claude/settings.local.json"
 
 # Reports and ingest keys: a key can only add reports, to its own project, and nothing else.
 cd "$WORK/repo"

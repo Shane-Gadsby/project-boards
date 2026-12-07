@@ -7,6 +7,20 @@ const BASE = window.PB_BASE || '';
 function mediaUrl(url) {
 	return String(url).startsWith('/media/') ? BASE + url : url;
 }
+
+// What a piece of media is. The file's extension wins over the stored kind: an MP3 attached to a look was once saved as
+// "image" (an agent that did not say, or the old CLI), and a record like that should still get its player.
+function mediaKind(m) {
+	const ext = (/\.([a-z0-9]+)(?:[?#].*)?$/i.exec(String(m.url || '')) || [])[1];
+	const e = String(ext || '').toLowerCase();
+	if (['mp3', 'ogg', 'oga', 'opus', 'wav', 'flac', 'm4a', 'aac'].includes(e)) {
+		return 'audio';
+	}
+	if (['mp4', 'webm', 'mov', 'm4v', 'ogv'].includes(e)) {
+		return 'video';
+	}
+	return m.kind === 'video' || m.kind === 'audio' ? m.kind : 'image';
+}
 // Shared by the board (app.js) and the full-page doc view (doc.js): a small, safe markdown renderer, and the body of a
 // doc in each format. Everything is escaped first; HTML and SVG docs never enter this page's DOM: they load from the
 // raw URL into a sandboxed frame (and the server adds a CSP sandbox), so their scripts run in an opaque origin.

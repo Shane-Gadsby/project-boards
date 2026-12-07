@@ -74,7 +74,7 @@ try {
 	Check 'hook install' { pb hook install } | Out-Null
 	$settings = Get-Content -Raw "$repo\.claude\settings.local.json" | ConvertFrom-Json
 	$command = $settings.hooks.Stop[0].hooks[0].command
-	Check 'the hook runs pb with node, by a forward-slash path' { $command -match '^node "[A-Za-z]:/[^\\"]*/pb" hook$' } | Out-Null
+	Check 'the hook is a bare pb hook' { $command -eq 'pb hook' } | Out-Null
 	Check 'the hook command runs in Git Bash' { BashRun "echo '{}' | $command" } | Out-Null
 	Check 'hook uninstall' { pb hook uninstall } | Out-Null
 

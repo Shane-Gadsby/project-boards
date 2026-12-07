@@ -114,7 +114,8 @@ The project is picked by --project <slug>, else $PB_PROJECT, else that file, els
 contains the current directory.
 
   pb use <url> [--project <slug>]   point this project at a server (writes ${MARKER_FILE}: commit it)
-  pb where                          which server and project apply here, why, and whether this machine has a login
+  pb where                          which pb, server and project apply here, why, whether this machine has a login, and
+                                    whether the pb hooks in the Claude Code settings point at a pb that is gone or another one
   pb ensure                         is the board reachable? If not, tell the user (exit 2)
   pb health                         is the server up?
 
@@ -155,9 +156,10 @@ contains the current directory.
   pb ack <id> [--note <text>] [--hide]   mark an answer as acted on (do this once you have recorded/acted on it)
   pb wait [--timeout <seconds>]     block until the user answers something (prints the inbox); default 600
   pb hook install [--user]          let Claude Code sessions hear about the user's answers while they work (adds
-                                    PostToolUse and Stop hooks to .claude/settings.local.json; --user: every project)
-  pb hook uninstall [--user]        take them out again
-  pb upload <file>                  upload an image/video, prints the URL to use in --media / "media"
+                                    PostToolUse and Stop hooks, as a bare "pb hook" that works on any machine with pb on
+                                    its PATH, to .claude/settings.local.json; --user: ~/.claude/settings.json)
+  pb hook uninstall [--user]        take them out again (also old entries that name a pb path)
+  pb upload <file>                  upload an image, video or audio file, prints the URL to use in --media / "media"
   pb download <url> [--out <file>]  save a /media/... file (an image the user pasted into a message), prints its path
 
   pb format-request --project <slug> --name <format> --description <text> [--sample-file <f>]
@@ -465,6 +467,15 @@ async function use(url, o) {
 
 async function where(o) {
 	const logged = credentials();
+	console.log(`pb       ${VERSION} (${SELF}${IS_SOURCE ? ', the server\'s own copy' : ''})`);
+	// Before anything that needs the server, so a stale hook is reported even when the board cannot be reached.
+	const onPath = pbOnPath();
+	if (onPath && onPath !== SELF) {
+		console.log(`on PATH  ${onPath} (a bare pb runs that one, not this one)`);
+	}
+	for (const w of hookProblems(o)) {
+		console.log(`warning  ${w}`);
+	}
 	console.log(`server   ${SERVER || '(none: pb use <url>)'}\nfrom     ${SERVER_SOURCE}`);
 	if (SERVER) {
 		const reached = (await healthAt(SERVER)) ? `${SERVER}${systemRoots ? ' (its certificate is trusted through the system\'s roots)' : ''}` : fallback && (await healthAt(fallback)) ? `${fallback}, the LAN address (${SERVER} does not answer as the board from here)` : 'nothing answers: the board is unreachable, tell the user';
@@ -544,12 +555,13 @@ async function mediaEntry(slug, m, altDir) {
 		}
 		e.url = (await api('POST', `/api/projects/${enc(slug)}/media?name=${enc(path.basename(f))}`, fs.readFileSync(f), { raw: true, headers: { 'Content-Type': 'application/octet-stream' } })).url;
 		delete e.file;
-		e.kind = e.kind || (/\.(mp4|webm|mov)$/i.test(f) ? 'video' : 'image');
+		// From the name, then the file's first bytes (an MP3 without .mp3); the server also corrects it by extension.
+		e.kind = e.kind || mediaKind(f, fs.readFileSync(f));
 	}
-	if (!e.kind && /\.(mp4|webm|mov)(\?|#|$)/i.test(String(e.url || ''))) {
-		e.kind = 'video';
+	if (!e.kind) {
+		e.kind = mediaKind(String(e.url || '').replace(/[?#].*$/, ''), null);
 	}
-	return { ...e, kind: e.kind === 'video' ? 'video' : e.kind || 'image', caption: e.caption || '' };
+	return { ...e, kind: ['video', 'audio'].includes(e.kind) ? e.kind : 'image', caption: e.caption || '' };
 }
 
 function die(msg, code = 1) {
@@ -602,6 +614,32 @@ async function findProject(o) {
 }
 
 const enc = encodeURIComponent;
+
+// image, video or audio for a file, by its name and then its first bytes, so an MP3 is not filed as a picture (it was,
+// and the page showed no player). `buf` is the file's contents when it is local; a URL has only its name to go on.
+function mediaKind(name, buf) {
+	if (/\.(mp3|ogg|oga|opus|wav|flac|m4a|aac)$/i.test(name)) {
+		return 'audio';
+	}
+	if (/\.(mp4|webm|mov|m4v|ogv)$/i.test(name)) {
+		return 'video';
+	}
+	if (!buf) {
+		return 'image';
+	}
+	const head = buf.subarray(0, 12).toString('latin1');
+	if (head.startsWith('ID3') || head.startsWith('OggS') || head.startsWith('fLaC') || (head.startsWith('RIFF') && head.slice(8, 12) === 'WAVE') || (head.slice(4, 8) === 'ftyp' && /^M4[AB] /.test(head.slice(8, 12)))) {
+		return 'audio';
+	}
+	// A bare MPEG audio frame (an MP3 without an ID3 tag): eleven set bits.
+	if (buf.length > 1 && buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0) {
+		return 'audio';
+	}
+	if (head.slice(4, 8) === 'ftyp' || (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3)) {
+		return 'video';
+	}
+	return 'image';
+}
 
 function list(v) {
 	return v === undefined ? [] : [].concat(v);
@@ -1291,8 +1329,9 @@ async function hook() {
 	}
 }
 
-// pb hook install [--user] | uninstall [--user]: add the hook to this project's .claude/settings.local.json (this
-// machine only: it names this pb's path), or with --user to ~/.claude/settings.json for every project.
+// pb hook install [--user] | uninstall [--user]: add the hook to this project's .claude/settings.local.json (which is
+// often committed or synced between machines, so the entry is a bare `pb hook`: each machine finds its own pb on its
+// PATH), or with --user to ~/.claude/settings.json for every project.
 function hookSettingsFile(o) {
 	if (o.user) {
 		return path.join(os.homedir(), '.claude', 'settings.json');
@@ -1314,9 +1353,10 @@ function hookInstall(o, remove) {
 		}
 	}
 	settings.hooks = settings.hooks || {};
-	// Windows cannot run a script by its #! line, so the hook names node; forward slashes read the same in Git Bash,
-	// PowerShell and cmd, which Claude Code may use to run it.
-	const command = WINDOWS ? `node "${SELF.replace(/\\/g, '/')}" hook` : `"${SELF}" hook`;
+	// Bare, never this copy's absolute path: a settings file carried to another machine (sync, git) then still works, as
+	// pb is on every machine's PATH (Windows has pb.cmd beside it; Git Bash runs the #! script). An old absolute-path
+	// entry is matched by isPbHook below, so it is replaced rather than kept beside this one.
+	const command = 'pb hook';
 	for (const ev of ['PostToolUse', 'Stop']) {
 		const groups = (settings.hooks[ev] || [])
 			.map((g) => ({ ...g, hooks: (g.hooks || []).filter((x) => !isPbHook(x.command)) }))
@@ -1336,6 +1376,78 @@ function hookInstall(o, remove) {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
 	console.log(remove ? `removed the pb hook from ${file}` : `added the pb hook to ${file} (PostToolUse and Stop): sessions started from now on hear about the user's answers while they work`);
+	if (!remove && !pbOnPath()) {
+		console.error('pb: "pb" is not on this machine\'s PATH, so the hook will fail (silently, Claude never sees it). Put the folder holding pb on PATH, then check with: pb where');
+	}
+}
+
+// The pb that a bare `pb` runs from a shell here (real path), or null. Windows tries each PATHEXT suffix (pb.cmd).
+function pbOnPath() {
+	const exts = WINDOWS ? ['', ...(process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').map((e) => e.toLowerCase())] : [''];
+	for (const dir of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+		for (const ext of exts) {
+			const f = path.join(dir, `pb${ext}`);
+			try {
+				if (fs.statSync(f).isFile()) {
+					return fs.realpathSync(f);
+				}
+			} catch {
+				// not here
+			}
+		}
+	}
+	return null;
+}
+
+// Problems with the pb hooks in the settings files that apply here (this project's, then the user's), for pb where:
+// a hook naming a pb path that is gone or is another copy than this one (a settings file brought from another machine
+// or an older install), and a bare `pb hook` with no pb on PATH. Claude never sees a failing hook, so nothing else says.
+function hookProblems(o) {
+	const out = [];
+	let bare = false;
+	for (const file of [hookSettingsFile({}), hookSettingsFile({ user: true })]) {
+		let settings;
+		try {
+			settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+		} catch {
+			continue;
+		}
+		const seen = new Set();
+		for (const groups of Object.values(settings.hooks || {})) {
+			for (const g of groups || []) {
+				for (const x of g.hooks || []) {
+					const c = String(x.command || '').trim();
+					if (!isPbHook(c) || seen.has(c)) {
+						continue;
+					}
+					seen.add(c);
+					const named = /^(?:node\s+)?"([^"]+)"\s+hook$|^(?:node\s+)?(\S*[\/\\]\S*)\s+hook$/.exec(c);
+					const target = named && (named[1] || named[2]);
+					if (!target) {
+						bare = true;
+						continue;
+					}
+					let real = null;
+					try {
+						real = fs.realpathSync(target);
+					} catch {
+						// gone
+					}
+					if (!real) {
+						out.push(`${file} runs ${c}, but there is no pb at that path: the hook fails on every tool call. Fix: pb hook install${file === hookSettingsFile({ user: true }) ? ' --user' : ''}`);
+					} else if (real !== SELF) {
+						out.push(`${file} runs ${c}, another pb than this one (${SELF}). Fix: pb hook install${file === hookSettingsFile({ user: true }) ? ' --user' : ''}`);
+					} else {
+						out.push(`${file} names this pb by its absolute path, which breaks on another machine. Fix: pb hook install${file === hookSettingsFile({ user: true }) ? ' --user' : ''}`);
+					}
+				}
+			}
+		}
+	}
+	if (bare && !pbOnPath()) {
+		out.push('the hooks run a bare `pb hook`, but pb is not on this machine\'s PATH, so they fail. Put the folder holding pb on PATH');
+	}
+	return out;
 }
 
 // Task files: "# <id>-<slug>[: title]" then "Key: value" header lines (State, Owner, Claimed, Needs, Branch, Results).
