@@ -132,7 +132,7 @@ visual A/B, videos for anything over time) when missing.
 
 ## Research
 
-`data/research/<id>.json`: `{id, title, question, findings, sources: [link], tags, projects, producedBy, created,
+`data/research/<id>.json`: `{id, title, question, findings, outcomes, outcomesAt, outcomesBy, sources: [link], tags, projects, producedBy, created,
 createdBy, updated, lastChecked, lastCheckedBy, checks: [{at, by, note}], version}`; ids count up from 1. Not under a
 project: every project's sessions read the same entries. `<id>.history.jsonl` keeps the last 50 versions, findings
 included. `data/research-settings.json`: `{warnDays, staleDays}` (30 and 90 unless changed on the Research tab, or

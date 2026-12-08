@@ -91,7 +91,7 @@ function renderResearch() {
 	const nodes = rows.map((e) => {
 		const n = el(`<button type="button" class="doc-item${research.open && research.open.id === e.id ? ' active' : ''}">
 			<span class="doc-title">${esc(e.title)}</span>
-			<span class="doc-meta"><span class="age ${esc(e.level)}">${esc(LEVEL_LABEL[e.level] ? `${LEVEL_LABEL[e.level]}: ` : '')}checked ${esc(ageWords(e.checkedDays))}</span><span>researched ${esc(ageWords(e.ageDays))}</span>${(e.tags || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('')}</span>
+			<span class="doc-meta"><span class="research-state ${e.finished ? 'finished' : 'open'}">${e.finished ? 'finished' : 'in progress'}</span><span class="age ${esc(e.level)}">${esc(LEVEL_LABEL[e.level] ? `${LEVEL_LABEL[e.level]}: ` : '')}checked ${esc(ageWords(e.checkedDays))}</span><span>researched ${esc(ageWords(e.ageDays))}</span>${(e.tags || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('')}</span>
 		</button>`);
 		n.addEventListener('click', () => openResearch(e.id));
 		return n;
@@ -144,6 +144,11 @@ function renderResearchPane() {
 			${(e.checks || []).length ? `<tr><th>Checks</th><td>${e.checks.slice(-5).map((c) => `${esc(c.at.slice(0, 10))} ${esc(c.by || '')}${c.note ? `: ${esc(c.note)}` : ''}`).join('<br>')}</td></tr>` : ''}
 			${(e.versions || []).length > 1 ? `<tr><th>Versions</th><td>${e.versions.map((v) => `<a href="#" data-version="${v.version}">${v.version}</a> (${esc(v.at.slice(0, 10))}${v.by ? ` ${esc(v.by)}` : ''})`).join(' &middot; ')}</td></tr>` : ''}
 		</table>
+		<section class="research-outcomes${e.finished ? '' : ' unfinished'}" aria-labelledby="ro-${esc(e.id)}">
+			<div class="research-section-head"><h3 id="ro-${esc(e.id)}">Outcomes</h3>${old ? '' : `<button type="button" data-act="outcomes">${e.finished ? 'Edit outcomes' : 'Add outcomes'}</button>`}</div>
+			${e.finished ? `${e.outcomesAt ? `<div class="research-outcomes-meta muted">Written ${esc(e.outcomesAt.slice(0, 10))}${e.outcomesBy ? ` by ${esc(e.outcomesBy)}` : ''}</div>` : ''}<div class="doc-md">${md(e.outcomes)}</div>` : `<p class="muted">In progress: no outcomes yet. When the research is finished, put its full outcomes here (what was decided, what worked and what did not, what to do next), or from a session: <code>pb research outcomes ${esc(e.id)} &lt;file&gt;</code>.</p>`}
+		</section>
+		<h3 class="research-findings-head">Findings</h3>
 		<div class="doc-md">${md(e.findings)}</div>
 	</div>`);
 	for (const a of $$('[data-version]', node)) {
@@ -158,6 +163,8 @@ function renderResearchPane() {
 			openResearch(e.id);
 		} else if (act === 'edit') {
 			editResearch(e);
+		} else if (act === 'outcomes') {
+			editResearch(e, 'outcomes');
 		} else if (act === 'checked') {
 			const note = prompt('What did you check? (optional)', '');
 			if (note !== null) {
@@ -184,13 +191,14 @@ function renderResearchPane() {
 
 // New entry (e is null) or edit. A save from here is a new version but not a new look at the findings, so it does not
 // reset "last checked": Mark as checked does that.
-function editResearch(e) {
+function editResearch(e, focus) {
 	research.edit = { id: e ? e.id : null };
-	const v = e || { title: '', question: '', findings: '', sources: [], tags: [], projects: [], version: 0 };
+	const v = e || { title: '', question: '', findings: '', outcomes: '', sources: [], tags: [], projects: [], version: 0 };
 	const form = el(`<form class="research-form">
 		<h2>${e ? `Edit research ${esc(e.id)}` : 'New research entry'}</h2>
 		<label>Title <input name="title" required value="${esc(v.title)}"></label>
 		<label>Question <textarea name="question" rows="2">${esc(v.question)}</textarea></label>
+		<label>Outcomes, in full, once the research is finished (markdown; leave empty while it is in progress) <textarea name="outcomes" rows="10">${esc(v.outcomes || '')}</textarea></label>
 		<label>Findings, in full (markdown) <textarea name="findings" rows="16" required>${esc(v.findings)}</textarea></label>
 		<label>Sources, one link per line <textarea name="sources" rows="3">${esc((v.sources || []).join('\n'))}</textarea></label>
 		<label>Tags, separated by commas <input name="tags" value="${esc((v.tags || []).join(', '))}"></label>
@@ -208,7 +216,7 @@ function editResearch(e) {
 		const f = form.elements;
 		const lines = (t) => t.split(/\n/).map((x) => x.trim()).filter(Boolean);
 		const commas = (t) => t.split(',').map((x) => x.trim()).filter(Boolean);
-		const body = { title: f.title.value, question: f.question.value, findings: f.findings.value, sources: lines(f.sources.value), tags: commas(f.tags.value), projects: commas(f.projects.value), note: f.note.value, producedBy: e ? e.producedBy || 'the user' : 'the user', checked: false };
+		const body = { title: f.title.value, question: f.question.value, findings: f.findings.value, outcomes: f.outcomes.value, outcomesBy: 'the user', sources: lines(f.sources.value), tags: commas(f.tags.value), projects: commas(f.projects.value), note: f.note.value, producedBy: e ? e.producedBy || 'the user' : 'the user', checked: false };
 		try {
 			const r = e ? await api('PUT', `/api/research/${encodeURIComponent(e.id)}`, { ...body, ifVersion: e.version }) : await api('POST', '/api/research', { ...body, checked: true });
 			research.edit = null;
@@ -222,6 +230,9 @@ function editResearch(e) {
 		}
 	});
 	$('#research-pane').replaceChildren(form);
+	if (focus) {
+		form.elements[focus].focus();
+	}
 }
 
 // The user's own limits for "old" and "stale".
