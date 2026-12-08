@@ -193,6 +193,51 @@ never enter the board's page: they load from the raw URL into an `<iframe sandbo
 the raw answer itself carries a CSP sandbox, so their scripts run in an opaque origin: no cookies, no access to the
 board page, no authenticated requests to the API.
 
+## Procedures
+
+Known ways of testing, global (`/api/procedures`) with a project's own on top (`{p}/procedures`: the merged view). A project's
+procedure with the same id as a global one replaces it there; with `extends: <id>` it adds to it (prerequisites, steps,
+traps and cleanup are appended after the parent's, checks and files are added, everything else the child writes replaces).
+Every change is a new `version`; the last 50 are kept. Written by a session or the user; deleting, and answering findings,
+are the user's alone (a 403 for a session).
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/api/procedures`, `{p}/procedures` | `?tag=`, `?match=<words>` | `[{id, title, tags, useWhen, scope: global\|project\|override, extends, version, updated, lastVerified, status: ok\|stale\|unverified\|broken, notes (waiting), files, checks, pinned}]`, pinned first |
+| GET | `.../{id}` | `?raw=1` (this record, not folded into its parent), `?format=markdown` (the text format) | the procedure; the merged view folds `extends` in |
+| POST | `.../procedures` | the fields, or `{markdown}` | 201; 409 if the id exists |
+| PUT / PATCH | `.../{id}` | the fields or `{markdown}`, `ifVersion`, `note` | the procedure (unchanged when nothing differs); PUT creates |
+| DELETE | `.../{id}` | user only | `{deleted}` |
+| GET | `.../{id}/history` | | `[{version, at, by, note, ...fields}]`, newest first |
+| GET | `.../{id}/brief`, `.../brief?ids=a,b` | | text: the compact block for a sub-agent's prompt |
+| GET | `.../suggest` | `?text=<what you will do>` | `{suggested: [{id, title, score, reasons, status, useWhen}], notThese: [{id, because}]}` |
+| POST | `.../{id}/notes` | `{text, project?}` | 201 a finding `{id, at, by, project, text, status: "pending"}` |
+| PATCH | `.../{id}/notes/{nid}` | user only: `{status: folded\|rejected\|pending, foldInto?: <field>}` | the finding; folded with `foldInto` appends it to that field as a dated line (a new version) |
+| POST | `.../{id}/verify` | `{ok, note?, project?}` | `{status, lastVerified}`; `ok: false` needs a note and also adds it as a finding |
+| GET | `.../{id}/files` | | `{files: [{name, content, mode: exec\|file}]}` (including the ones from `extends`) |
+| PUT / DELETE | `.../{id}/files/{name}` | PUT `{content}` (text, up to 512 KB, 24 files) | `{name, size}` / `{deleted}` |
+
+Fields: `id`, `title`, `tags`, `triggers` (phrases a task would use, for suggest), `extends`, `useWhen`, `dontUseWhen`,
+`prerequisites`, `requiredFlags`, `forbiddenFlags`, `steps` (markdown), `checks` (`[{name, run, fix, desc}]`: `run` is a shell
+command that exits 0 for pass and prints one line saying why; the client runs it with `$PB_PROC_FILES` set to a folder
+holding the procedure's files), `traps`, `cleanup`, `evidence`, `example`, `brief` (the few lines for a sub-agent; Steps is
+used when empty), `source`, `files`, `lastVerified` (`{at, by, ok, note, project?}`), `notes`, `version`.
+
+**The text format** (`pb proc put`, the page's editor, the seeds in `seeds/procedures/*.md`): a header between `---` lines
+(`id`, `title`, `tags`, `extends`, `triggers`, `source`, `files`, one `key: value` per line), then `## Use when`,
+`## Don't use when`, `## Prerequisites`, `## Required flags`, `## Forbidden flags`, `## Steps`, `## Checks`, `## Traps`,
+`## Cleanup`, `## Evidence`, `## Example`, `## Brief`. Under Checks each check is a `### name` heading, a fenced command and a
+`Fix:` line. A section or header key it does not know is a 400 naming it. `pb proc template` prints one.
+
+**Seeds.** When the server starts with no procedures at all it loads `seeds/procedures/*.md` (and the files they name in
+`files:` from `seeds/procedures/files/`), so every install begins with the catalogue. A server that already has
+procedures is not touched; `pb proc put` a seed to take a newer one.
+
+Live events carry `{type: "procedure", action, id, scope}`; fetch the list again.
+
+A hand-off may carry `procedure` (`pb ask --procedure <id>`): the procedure its screenshots or video were taken with.
+A project's `procedures` (`pb set --procedures a,b`) are the ids `pb start` lists first.
+
 ## Reports and ingest keys
 
 Reports are what a build out in the world sends back: crash reports, diagnostics, a tester's notes. They arrive on

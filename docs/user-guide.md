@@ -151,6 +151,23 @@ sessions add them with `pb doc put`; you can add and edit them here.
 
 HTML and SVG docs run in a sandbox: their scripts work, but they cannot see your sign-in or the board.
 
+## Procedures tab
+
+Known ways of testing things, the same in every project: running an app on a hidden display, keeping sound off your
+speakers, Chrome with the real GPU, checking a screenshot is not black. A session reads the matching one before it runs
+anything that opens a window, plays sound, uses the GPU or measures speed, and says which it used on a look
+(`--procedure`). Your own projects can add procedures, replace one for that project only, or extend one
+(`extends: <id>`: the global text plus theirs).
+
+| Part | What it does |
+|---|---|
+| **List** (left) | Pinned ones (`pb set --procedures a,b`) first. Tags show whether it is the project's own, and when it was last verified: **never verified**, **broken** (a session said it failed) or **over 30 days**. |
+| **Findings waiting for you** (top of the list) | What sessions sent with `pb proc note`: a trap, a flag that failed, a step that changed. **Fold in** adds it as a dated line to the section you pick (Traps by default); **Reject** drops it. Nothing changes a procedure until you say so. |
+| **A procedure** | When to use it, what not to use it for, prerequisites, required and forbidden flags, steps, its checks (commands a session runs with `pb proc check`: exit 0 is a pass), traps, cleanup, the evidence it makes, an example, and the harness files attached to it. |
+| **Edit** | The same text format as `pb proc put`: a header between `---` lines, then a `## Section` for each part. Save checks the version, so a session's change made meanwhile is not overwritten. |
+| **Change for this project only** | Saves a copy for this project; every other project keeps the global text. |
+| **History** | Every saved version (the last 50) with who saved it. |
+
 ## Reports tab
 
 What a build out in the world sent back: crash reports, diagnostics, a beta tester's notes. Nobody signs in to send

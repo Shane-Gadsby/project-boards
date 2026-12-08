@@ -133,7 +133,7 @@ async function loadProjects() {
 	}
 }
 
-const TABS = ['handoffs', 'tasks', 'docs', 'reports'];
+const TABS = ['handoffs', 'tasks', 'docs', 'procedures', 'reports'];
 
 // #/<project>/<tab>, and #/<project>/docs/<doc id> for an open doc.
 function routeFromHash() {
@@ -296,6 +296,8 @@ function connectEvents(reconnecting = false) {
 			}
 			docChanged(String(ev.id), ev);
 			scheduleRender('docs');
+		} else if (ev.type === 'procedure') {
+			procedureChanged();
 		} else if (ev.type === 'report') {
 			if (ev.action === 'delete') {
 				state.reports.delete(String(ev.id));
@@ -496,6 +498,7 @@ function renderTabs() {
 	$('#tab-tasks').hidden = state.tab !== 'tasks';
 	$('#tab-docs').hidden = state.tab !== 'docs';
 	$('#tab-reports').hidden = state.tab !== 'reports';
+	renderProcedures(); // public/procs.js
 }
 
 function renderBadges() {

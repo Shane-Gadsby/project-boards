@@ -374,3 +374,18 @@ body.present[data-format="svg"] .doc-svg img { max-height: calc(100vh - 90px); }
 #token-scopes[hidden] { display: none; }
 #token-scopes label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 #token-scopes input { width: auto; flex: none; margin: 0; }
+
+/* Procedures tab (public/procs.js) */
+.proc-inbox { border-style: dashed; }
+.proc-inbox:disabled { opacity: .6; }
+.proc-detail h3 { margin: 16px 0 4px; font-size: 14px; }
+.proc-check { margin: 6px 0 10px; }
+.proc-check pre { margin: 4px 0; }
+.proc-text { width: 100%; min-height: 55vh; font: 12.5px/1.5 ui-monospace, Menlo, Consolas, monospace; padding: 10px; box-sizing: border-box; resize: vertical; }
+.proc-scope { margin: 8px 0; }
+.proc-note { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 8px 0; }
+.proc-note-text { margin: 4px 0 8px; white-space: pre-wrap; }
+.proc-note-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.proc-done { margin-top: 14px; }
+button.link { background: none; border: none; color: var(--accent); padding: 0; cursor: pointer; text-decoration: underline; }
+#tab-procedures .docs-toolbar { flex-wrap: wrap; }

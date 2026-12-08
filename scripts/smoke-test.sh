@@ -23,6 +23,8 @@ has() { # <what> <text>
 
 for f in "$ROOT"/server.js "$ROOT"/lib/*.js "$ROOT"/public/*.js; do node --check "$f"; done
 sh -n "$ROOT/packaging/rhel/install.sh"
+for f in "$ROOT"/seeds/procedures/files/*.sh; do bash -n "$f"; done
+for f in "$ROOT"/seeds/procedures/files/*.mjs; do cp "$f" "$WORK/check.mjs" && node --check "$WORK/check.mjs"; done
 sh -n "$ROOT/packaging/rhel/install-server.sh"
 cp "$ROOT/bin/pb" "$WORK/pb.check.js" && node --check "$WORK/pb.check.js" && rm "$WORK/pb.check.js"
 
@@ -191,6 +193,37 @@ same "the new one works" 201 "$(code -X POST "$BASE/api/ingest" -H "$J" -H "Auth
 check "revoke it" "$PB" key revoke "$KID"
 same "and it is refused" 401 "$(code -X POST "$BASE/api/ingest" -H "$J" -H "Authorization: Bearer $KEY2" -d '{"title":"no"}')"
 check "what's new reads" sh -c "curl -fsS $BASE/whatsnew | grep -q 'ingest key'"
+
+# Procedures: seeded from seeds/procedures, read, briefed, checked, noted, verified, extended per project.
+check "procedures are seeded" sh -c "\"$PB\" procs | grep -q '^hidden-display'"
+check "one procedure in full" "$PB" proc hidden-display
+has "it has its checks" "## Checks"
+check "its brief" "$PB" proc hidden-display --brief
+has "the brief has the forbidden flags" "Forbidden flags"
+check "suggest" "$PB" proc suggest "measure WebGPU frame time in chrome"
+has "suggests the browser one" "browser-gpu"
+check "harness files are written" "$PB" proc browser-gpu --files "$WORK/pfiles"
+check "the Chrome launcher is there" test -f "$WORK/pfiles/chrome-harness.mjs"
+printf -- '---\nid: smoke-proc\ntitle: A smoke procedure\ntags: smoke\ntriggers: smoke words\n---\n## Use when\nIn the smoke test.\n\n## Checks\n\n### passes\n```sh\necho fine\n```\n\n### fails\n```sh\necho nope; exit 1\n```\nFix: make it fine\n' > "$WORK/smoke-proc.md"
+check "put a procedure" "$PB" proc put "$WORK/smoke-proc.md"
+check "its checks run" sh -c "\"$PB\" proc check smoke-proc > \"$WORK/chk.out\"; test \$? -eq 1 && grep -q '^PASS passes: fine' \"$WORK/chk.out\" && grep -q 'fix: make it fine' \"$WORK/chk.out\""
+check "a finding is noted" "$PB" proc note smoke-proc "a trap found while testing"
+check "and shows as waiting" sh -c "\"$PB\" procs --match smoke | grep -q '1 finding'"
+check "verify it broke" "$PB" proc verify smoke-proc --broke "step 2 failed"
+check "broken shows in pb start" sh -c "\"$PB\" start | grep -q 'Broken when last used: smoke-proc'"
+check "and in pb stale" sh -c "\"$PB\" stale | grep -q 'procedure smoke-proc'"
+check "verify it worked" "$PB" proc verify smoke-proc --ok
+printf -- '---\nid: smoke-child\ntitle: A project extension\nextends: smoke-proc\n---\n## Cleanup\nStop what it started.\n' > "$WORK/smoke-child.md"
+check "a project procedure that extends" "$PB" proc put "$WORK/smoke-child.md" --here
+check "it carries the parent's checks" sh -c "\"$PB\" proc smoke-child | grep -q 'passes'"
+check "pin one" "$PB" set --procedures smoke-child
+check "pinned ones come first in pb start" sh -c "\"$PB\" start | grep -A1 '^Procedures' | tail -1 | grep -q 'smoke-child'"
+check "the user answers a finding" sh -c "N=\$(curl -fsS $BASE/api/procedures/smoke-proc | sed -n 's/.*\"id\": \"\([0-9a-f]\{6\}\)\".*/\1/p' | head -1); curl -fsS -X PATCH -H 'X-PB-Actor: user' -H 'Content-Type: application/json' -d '{\"status\":\"folded\",\"foldInto\":\"traps\"}' $BASE/api/procedures/smoke-proc/notes/\$N | grep -q folded"
+check "a session cannot answer one" sh -c "! curl -fsS -X DELETE $BASE/api/procedures/smoke-proc"
+printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' | base64 -d > "$WORK/smoke.png"
+check "a look without a procedure warns" sh -c "\"$PB\" look \"smoke look\" \"$WORK/smoke.png\" 2>&1 | grep -q 'no --procedure'"
+check "update records the procedure" "$PB" update 1 --note "timed it" --procedure smoke-proc
+check "in the task log" sh -c "\"$PB\" task 1 | grep -q '\[procedure smoke-proc\] timed it'"
 
 # A sub-path, alongside the root.
 SUB=$((PORT + 2))
