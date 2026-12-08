@@ -103,11 +103,123 @@ const WINDOWS = process.platform === 'win32';
 
 // Whether folder dir is folder root or inside it. Windows paths ignore case (and drive letters come either way).
 function isWithin(dir, root) {
-	const [d, r] = WINDOWS ? [dir.toLowerCase(), root.toLowerCase()] : [dir, root];
-	return d === r || d.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
+	return withinDir(dir, root, path);
 }
 const CONFIG_DIR = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'project-boards');
 const CREDENTIALS = path.join(CONFIG_DIR, 'credentials.json');
+
+// ---------------------------------------------------------------------------------------------------------------
+// Paths that differ from machine to machine. These take the path module as the last argument (path.win32 in the tests),
+// so Windows is checked from Linux. What the board stores is POSIX-style and relative to the project root (the folder
+// holding .project-boards.json, else this machine's registered folder for the project) when it is inside it; else the
+// path as given. It is resolved against this machine's root on reading.
+
+// Whether folder dir is folder root or inside it; Windows paths ignore case.
+function withinDir(dir, root, p = path) {
+	const fold = p === path.win32 ? (x) => x.toLowerCase() : (x) => x;
+	const [d, r] = [fold(dir), fold(root)];
+	return d === r || d.startsWith(r.endsWith(p.sep) ? r : r + p.sep);
+}
+
+// The path as the board keeps it: relative to root with forward slashes if inside it, else unchanged.
+function toBoardPath(file, root, p = path) {
+	if (!file || !root || !p.isAbsolute(file)) {
+		return file;
+	}
+	if (!withinDir(file, root, p)) {
+		return file;
+	}
+	const rel = p.relative(root, file);
+	return rel ? rel.split(p.sep).join('/') : '.';
+}
+
+// A path from the board, for this machine: a relative one is joined to root; an absolute one (either OS's) is as given.
+function fromBoardPath(stored, root, p = path) {
+	if (!stored || !root || path.posix.isAbsolute(stored) || path.win32.isAbsolute(stored)) {
+		return stored;
+	}
+	return p.join(root, ...String(stored).split('/'));
+}
+
+// The folder a project has on the machine with this id: its own entry, else the one `path` it was registered with.
+function projectFolder(project, machine) {
+	const own = machine && project.paths && project.paths[machine] && project.paths[machine].path;
+	return own || project.path || '';
+}
+
+// The registered project whose folder (for this machine) holds cwd; the deepest one wins. real is how a folder is
+// resolved (fs.realpathSync; a folder that is not on this machine throws and is skipped).
+function matchProject(list, cwd, machine, real = fs.realpathSync, p = path) {
+	let best = null;
+	for (const project of Array.isArray(list) ? list : []) {
+		const folder = projectFolder(project, machine);
+		if (!folder) {
+			continue;
+		}
+		let r;
+		try {
+			r = real(folder);
+		} catch {
+			continue;
+		}
+		if (withinDir(cwd, r, p) && (!best || r.length > best.len)) {
+			best = { slug: project.slug, len: r.length, root: r, archived: !!project.archived };
+		}
+	}
+	return best;
+}
+
+// This machine's id for the board's per-machine folders: $PB_MACHINE, else the one made on first use and kept in the
+// config folder (not synced with the project: it names the machine, not the repo).
+const MACHINE_FILE = path.join(CONFIG_DIR, 'machine.json');
+function machineInfo(create) {
+	if (process.env.PB_MACHINE) {
+		return { id: process.env.PB_MACHINE.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64), name: os.hostname() };
+	}
+	try {
+		const m = JSON.parse(fs.readFileSync(MACHINE_FILE, 'utf8'));
+		if (m && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(m.id)) {
+			return { id: m.id, name: m.name || os.hostname() };
+		}
+	} catch {
+		// none yet
+	}
+	if (!create) {
+		return null;
+	}
+	const m = { id: `${os.hostname().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20) || 'pc'}-${crypto.randomBytes(3).toString('hex')}`, name: os.hostname() };
+	try {
+		fs.mkdirSync(CONFIG_DIR, { recursive: true });
+		fs.writeFileSync(MACHINE_FILE, JSON.stringify(m, null, '\t') + '\n');
+	} catch {
+		// a read-only config folder: the id lasts for this run only
+	}
+	return m;
+}
+
+// The folder paths on the board are relative to, on this machine: the marker file's folder, else the registered folder
+// findProject matched (null before it has run, or when the project was named by flag).
+let matchedRoot = null;
+function projectRoot() {
+	return marker ? path.dirname(marker.file) : matchedRoot;
+}
+
+// A local path for the board: relative to the project root when inside it. The root without a marker is the registered
+// folder, which findProject learns by asking the server, so this asks once.
+async function boardFile(abs, o) {
+	if (!projectRoot() && !(typeof o.project === 'string' || process.env.PB_PROJECT)) {
+		await findProject(o);
+	}
+	let file = abs;
+	if (!marker && projectRoot()) {
+		try {
+			file = fs.realpathSync(abs); // the matched root is a real path
+		} catch {
+			// not there yet: as given
+		}
+	}
+	return toBoardPath(file, projectRoot());
+}
 
 const HELP = `pb - Project Boards command line (server ${BASE || 'not set: pb use <url>'}${fallback ? `, or its LAN address ${fallback} when that does not answer; pb where says which one works` : ''})
 
@@ -115,10 +227,17 @@ Words on the board: task (a unit of work on the Tasks tab), hand-off (a question
 look (a hand-off with pictures or video), doc (a document for the user). pb help --short prints a one-page cheat sheet.
 
 The server is picked by $PB_URL, else ${MARKER_FILE} (found upward from here), else the server this pb came from.
-The project is picked by --project <slug>, else $PB_PROJECT, else that file, else the registered project whose path
-contains the current directory.
+The project is picked by --project <slug>, else $PB_PROJECT, else that file, else the registered project whose folder
+(this machine's own, see pb where) contains the current directory.
 
-  pb use <url> [--project <slug>]   point this project at a server (writes ${MARKER_FILE}: commit it)
+A second host or a second board (full steps: pb onboard): in the repo, pb use <url> --project <slug> writes the marker
+file; commit it, never a token (tokens stay in ~/.config/project-boards, one per server). A sub-folder of that repo with its
+own board: cd there, pb use <url> --project <slug> --here (the nearest marker file above the current folder wins). Each PC
+runs pb login once per server. PCs may keep the repo anywhere, on any OS: the marker names the project, not a folder, and
+paths the board stores (pb add --file) are relative to the marker's folder.
+
+  pb use <url> [--project <slug>] [--here]   point this project at a server (writes ${MARKER_FILE}: commit it; --here: this folder's own
+                                    file, a separate board inside a repo that already has one)
   pb where                          which pb, server and project apply here, why, whether this machine has a login, and
                                     whether the pb hooks in the Claude Code settings point at a pb that is gone or another one
   pb ensure                         is the board reachable? If not, tell the user (exit 2)
@@ -298,7 +417,7 @@ Depending on other projects (no registration needed; see ${BASE}/deps):
 // Flags that never take a value, so "pb deps --strict engine/83" keeps the ref.
 // How many of a task's newest log entries `pb task` shows when the task has a summary.
 const TASK_LOG_TAIL = 10;
-const BOOLEAN_FLAGS = new Set(['all', 'all-pending', 'archived', 'check', 'clear', 'dry-run', 'force', 'fresh', 'full', 'hidden', 'hide', 'json', 'local', 'meta', 'no-browser', 'no-convert', 'no-webhook', 'quiet', 'remove', 'reopen', 'short', 'strict', 'toc', 'unseen', 'until-change', 'verbose', 'yes']);
+const BOOLEAN_FLAGS = new Set(['all', 'all-pending', 'archived', 'check', 'clear', 'dry-run', 'force', 'fresh', 'full', 'here', 'hidden', 'hide', 'json', 'local', 'meta', 'no-browser', 'no-convert', 'no-webhook', 'quiet', 'remove', 'reopen', 'short', 'strict', 'toc', 'unseen', 'until-change', 'verbose', 'yes']);
 
 function args(argv) {
 	const out = { _: [] };
@@ -610,7 +729,8 @@ async function tokenCommand(o) {
 	die('pb token new --name <n> --scope read,tasks,handoffs,docs [--project <slug>] | pb token revoke <id> | pb tokens');
 }
 
-// pb use <url>: write the project's marker file, in the one that already applies here or else in this directory.
+// pb use <url>: write the project's marker file, in the one that already applies here or else in this directory. With
+// --here it is this directory's own file even when a parent folder has one: a sub-board of a repo (the nearest wins).
 async function use(url, o) {
 	const server = cleanUrl(url);
 	if (!/^https?:\/\/\S+$/.test(server)) {
@@ -623,14 +743,21 @@ async function use(url, o) {
 	if (server.startsWith('http://') && !/^http:\/\/(localhost|127\.|\[::1\])/.test(server)) {
 		console.error(`pb: ${server} is plain http: the login token would cross the network unencrypted`);
 	}
-	const file = marker ? marker.file : path.join(process.cwd(), MARKER_FILE);
-	const { file: _, ...had } = marker || {};
+	const mine = o.here ? (marker && path.dirname(marker.file) === process.cwd() ? marker : null) : marker;
+	const file = mine ? mine.file : path.join(process.cwd(), MARKER_FILE);
+	const { file: _, ...had } = mine || {};
 	const next = { ...had, server };
 	if (typeof o.project === 'string') {
 		next.project = o.project;
 	}
 	fs.writeFileSync(file, JSON.stringify(next, null, '\t') + '\n');
 	console.log(`${file}: this project now uses ${server} (Project Boards ${h.version})${next.project ? `, project ${next.project}` : ''}\nCommit that file. It holds no secrets. Sign this machine in if it is new to this server: pb login`);
+	if (!next.project) {
+		console.log('No project is named in it, so another machine finds the project only by the folder it registered, which differs per PC. Name it: pb use <url> --project <slug>');
+	}
+	if (!o.here && marker && path.dirname(marker.file) !== process.cwd()) {
+		console.log(`Note: this changed ${file}, which covers this folder too. A sub-board with its own server or project: pb use <url> --project <slug> --here`);
+	}
 }
 
 async function where(o) {
@@ -650,7 +777,13 @@ async function where(o) {
 		console.log(`reached  ${reached}`);
 	}
 	console.log(`login    ${logged ? `yes (${logged.name || logged.source})` : 'none on this machine: pb login'}`);
-	console.log(`project  ${(typeof o.project === 'string' && o.project) || process.env.PB_PROJECT || (marker && marker.project) || (SERVER ? (await findProject(o)) || '(none)' : '(none)')}`);
+	const named = typeof o.project === 'string' ? '--project' : process.env.PB_PROJECT ? 'PB_PROJECT' : marker && marker.project ? marker.file : '';
+	const found = SERVER ? (await findProject(o)) || '(none)' : '(none)';
+	console.log(`project  ${found}${named ? ` (from ${named})` : matchedRoot ? ` (the registered folder ${matchedRoot} holds this one)` : ''}`);
+	const me = machineInfo(false);
+	console.log(`machine  ${me ? `${me.id} (${me.name}): the board keeps this PC's folder for a project under that id` : 'no id yet: made when pb register or pb set --path first saves this PC\'s folder'}`);
+	const root = projectRoot();
+	console.log(`root     ${root || '(none: no marker file here, and no registered folder holds this one)'}${root ? ' (paths on the board are relative to this)' : ''}`);
 	console.log(`pb home  ${HOME || '(source copy)'} (pb upgrade comes from here)`);
 }
 
@@ -686,6 +819,11 @@ function replaceSelf(name, content) {
 	} catch (e) {
 		fs.rmSync(tmp, { force: true });
 		die(`could not replace ${SELF} (${e.code || e.message}); nothing was changed. Close anything that has it open and try again`);
+	}
+	// A bare `pb` (hooks, scripts) runs the copy on PATH: if that is another file, it was not the one just replaced.
+	const onPath = pbOnPath();
+	if (onPath && onPath !== SELF) {
+		console.error(`pb: a bare pb runs ${onPath}, not this copy: run pb upgrade from that one too (pb where shows both)`);
 	}
 }
 
@@ -830,7 +968,7 @@ let archivedByFolder = null;
 async function resolveProject(o) {
 	const slug = await findProject(o);
 	if (!slug) {
-		die('no project for this directory: pass --project <slug>, set PB_PROJECT, or register one (pb register)');
+		die(`no project for this directory: pass --project <slug>, set PB_PROJECT, name it in ${MARKER_FILE} (pb use <url> --project <slug>), or register this folder (pb register, or pb set --path .)`);
 	}
 	if (archivedByFolder === slug) {
 		console.error(`pb: WARNING: this folder resolves to the ARCHIVED project "${slug}", which is read-only: writes are refused (ack and delete still work). Is this the right folder? Pass --project <slug> for another board, or pb unarchive to restore this one.`);
@@ -845,24 +983,15 @@ async function findProject(o) {
 	if (process.env.PB_PROJECT) {
 		return process.env.PB_PROJECT;
 	}
-	const list = await api('GET', '/api/projects');
-	const cwd = fs.realpathSync(process.cwd());
-	let best = null;
-	for (const p of list) {
-		if (!p.path) {
-			continue;
-		}
-		let real;
-		try {
-			real = fs.realpathSync(p.path);
-		} catch {
-			continue;
-		}
-		if (isWithin(cwd, real) && (!best || real.length > best.len)) {
-			best = { slug: p.slug, len: real.length, archived: !!p.archived };
-		}
+	// The marker file names the project on every machine, wherever its folder is; only without it is the folder matched.
+	if (marker && marker.project) {
+		return marker.project;
 	}
+	const list = await api('GET', '/api/projects');
+	const me = machineInfo(false);
+	const best = matchProject(list, fs.realpathSync(process.cwd()), me && me.id);
 	archivedByFolder = best && best.archived ? best.slug : null;
+	matchedRoot = best ? best.root : null;
 	return best ? best.slug : null;
 }
 
@@ -1717,9 +1846,13 @@ function printHandoff(h) {
 const HOOK_EVERY_MS = 15000;
 const HOOK_DIR = path.join(CONFIG_DIR, 'hook');
 
+// What a session was told is kept per board (the server and the marker file that chose it), so one session that works
+// in two projects, on two servers or in two sub-boards of a repo, does not mix up or re-announce each other's inbox.
+const hookFile = (session) => path.join(HOOK_DIR, `${session}-${crypto.createHash('sha1').update(`${SERVER}\n${marker ? marker.file : ''}`).digest('hex').slice(0, 8)}.json`);
+
 function hookState(session) {
 	try {
-		return JSON.parse(fs.readFileSync(path.join(HOOK_DIR, `${session}.json`), 'utf8'));
+		return JSON.parse(fs.readFileSync(hookFile(session), 'utf8'));
 	} catch {
 		return { told: {} };
 	}
@@ -1728,7 +1861,7 @@ function hookState(session) {
 function saveHookState(session, st) {
 	try {
 		fs.mkdirSync(HOOK_DIR, { recursive: true, mode: 0o700 });
-		fs.writeFileSync(path.join(HOOK_DIR, `${session}.json`), JSON.stringify(st));
+		fs.writeFileSync(hookFile(session), JSON.stringify(st));
 		// Now and then, forget sessions not seen for two days.
 		if (Math.random() < 0.02) {
 			const old = Date.now() - 2 * 86400000;
@@ -1768,17 +1901,8 @@ async function hookProject(st) {
 		return st.slug;
 	}
 	const list = await hookGet('/api/projects');
-	let best = null;
-	for (const p of Array.isArray(list) ? list : []) {
-		try {
-			const real = p.path && fs.realpathSync(p.path);
-			if (real && isWithin(cwd, real) && (!best || real.length > best.len)) {
-				best = { slug: p.slug, len: real.length };
-			}
-		} catch {
-			// a project folder that is not on this machine
-		}
-	}
+	const me = machineInfo(false);
+	const best = matchProject(list, cwd, me && me.id);
 	Object.assign(st, { cwd, slug: best ? best.slug : null, slugAt: Date.now() });
 	return st.slug;
 }
@@ -2290,7 +2414,7 @@ async function syncMd(o, exportOnly) {
 				n.pending += 1;
 				continue;
 			}
-			const t = await api('POST', `/api/projects/${enc(slug)}/tasks`, p.file);
+			const t = await api('POST', `/api/projects/${enc(slug)}/tasks`, { ...p.file, file: await boardFile(p.file.file, o) });
 			next[p.id] = { version: t.version, fields: fileFields(p.file) };
 			say1('(task)', 'created on the board');
 			n.created += 1;
@@ -2792,6 +2916,8 @@ async function main() {
 				die('pb register <slug> --name <name> [--path <dir>]');
 			}
 			const body = { slug, name: o.name || slug, path: o.path ? path.resolve(o.path) : process.cwd() };
+			const me = machineInfo(true);
+			body.paths = { [me.id]: { name: me.name, path: body.path } };
 			if (o.description) {
 				body.description = o.description;
 			}
@@ -2802,6 +2928,9 @@ async function main() {
 				body.maxSubagents = Number(o['max-subagents']);
 			}
 			console.log(JSON.stringify(await api('POST', '/api/projects', body), null, 2));
+			if (!marker || marker.project !== slug) {
+				console.error(`pb: other machines and sub-folders find this project through ${MARKER_FILE}: pb use ${SERVER} --project ${slug}, then commit it`);
+			}
 			return;
 		}
 		case 'settings':
@@ -2818,7 +2947,14 @@ async function main() {
 				}
 			}
 			if (o.path) {
-				body.path = path.resolve(o.path);
+				// This machine's folder goes under its own id. The one `path` follows only when it was empty or this
+				// machine's, so one PC fixing its folder does not move another's (or an older pb's).
+				const me = machineInfo(true);
+				const was = await api('GET', `/api/projects/${enc(await resolveProject(o))}`);
+				body.paths = { [me.id]: { name: me.name, path: path.resolve(o.path) } };
+				if (!was.path || was.path === (was.paths && was.paths[me.id] && was.paths[me.id].path)) {
+					body.path = path.resolve(o.path);
+				}
 			}
 			if (o.lanes !== undefined) {
 				body.lanes = String(o.lanes === true ? '' : o.lanes).split(',').map((s) => s.trim()).filter(Boolean);
@@ -2963,6 +3099,10 @@ async function main() {
 			}
 			// Summary first, the log last: it is the part that grows, and what is read first is what is read.
 			const { summary, body, log, logTotal, logHidden, ...head } = t;
+			// A path kept relative to the project: say where it is on this machine, when that is known.
+			if (head.file && projectRoot() && fromBoardPath(head.file, projectRoot()) !== head.file) {
+				head.fileHere = fromBoardPath(head.file, projectRoot());
+			}
 			const out = { ...head, ...(summary ? { summary } : {}), ...(body !== undefined ? { body } : {}), ...(logHidden ? { logHidden: `${logHidden} hidden entries left out (--hidden shows them)` } : {}),
 				...(logTotal ? { logCut: `showing the newest ${(log || []).length} of ${logTotal} log entries (--full for all, --log-tail N)` } : {}), log };
 			console.log(JSON.stringify(out, null, 2));
@@ -3020,7 +3160,7 @@ async function main() {
 				body.parent = o.parent;
 			}
 			if (o.file) {
-				body.file = path.resolve(o.file);
+				body.file = await boardFile(path.resolve(o.file), o);
 			}
 			if (o['body-file']) {
 				body.body = fs.readFileSync(o['body-file'], 'utf8');
@@ -3083,7 +3223,8 @@ async function main() {
 				printTasks(tasks.map((t, i) => ({ ...t, status: statuses[i] })));
 				return;
 			}
-			const r = await api('POST', `/api/projects/${enc(await resolveProject(o))}/tasks/import`, { tasks });
+			const slug0 = await resolveProject(o);
+			const r = await api('POST', `/api/projects/${enc(slug0)}/tasks/import`, { tasks: await Promise.all(tasks.map(async (t) => ({ ...t, file: await boardFile(t.file, o) }))) });
 			console.log(`import-md ${dir}: ${tasks.length} files -> created ${r.created}, updated ${r.updated}, unchanged ${r.unchanged}${r.errors.length ? `, errors ${JSON.stringify(r.errors)}` : ''}`);
 			// The board now says what the files say: note that as the starting point pb sync-md compares against.
 			const slug = await resolveProject(o);
@@ -3442,4 +3583,9 @@ async function main() {
 	}
 }
 
-main().catch((e) => die(e.stack || e.message));
+// Required (by the smoke test) rather than run: hand over the path functions, so they can be checked with path.win32.
+if (require.main !== module) {
+	module.exports = { toBoardPath, fromBoardPath, withinDir, matchProject, projectFolder };
+} else {
+	main().catch((e) => die(e.stack || e.message));
+}

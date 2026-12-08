@@ -23,6 +23,7 @@ const { createAutomations, cleanSession } = require('./lib/automations');
 const { whatsNewText } = require('./lib/whatsnew');
 const { deriveStatus, resolutionOf, firstWord, STATUSES } = require('./lib/status');
 const { searchBoard, staleBoard } = require('./lib/search');
+const machines = require('./lib/machines');
 
 const VERSION = '1.17.0';
 const ROOT = __dirname;
@@ -204,6 +205,8 @@ function normalizeProject(p) {
 		slug: p.slug,
 		name: p.name || p.slug,
 		path: p.path || '',
+		// A folder per machine (lib/machines.js), beside the one path: PCs lay the same project out differently.
+		...(Object.keys(machines.clean(p.paths)).length ? { paths: machines.clean(p.paths) } : {}),
 		description: p.description || '',
 		maxSubagents: clampInt(p.maxSubagents, 0, 10, 0),
 		lanes: Array.isArray(p.lanes) ? p.lanes.filter((l) => l && typeof l.id === 'string') : [],
@@ -2132,6 +2135,14 @@ async function route(req, res) {
 					for (const k of ['name', 'path', 'description', 'banner', 'conventions']) {
 						if (body[k] !== undefined) {
 							m[k] = String(body[k]);
+						}
+					}
+					if (body.paths !== undefined) {
+						const paths = machines.merge(m.paths, body.paths);
+						if (Object.keys(paths).length) {
+							m.paths = paths;
+						} else {
+							delete m.paths;
 						}
 					}
 					if (body.handover !== undefined) {

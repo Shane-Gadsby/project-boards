@@ -206,4 +206,76 @@ check "register there" "$PB" register sub --name Sub --path "$WORK/subrepo"
 check "add a task there" "$PB" add --title "sub task"
 check "list it" "$PB" tasks
 has "the task is listed" "sub task"
+# Several hosts, several boards, several PCs. The path functions first, checked with Windows paths as well (no Windows needed).
+check "path functions, POSIX and Windows" node "$ROOT/scripts/paths-test.js"
+# Two folders on two servers (the root server and the sub-path one), a sub-board inside a repo: each marker names its own.
+rm -rf "$WORK/pcA"; mkdir -p "$WORK/pcA/repo/sub/deep" "$WORK/pcA/repo/docs"
+cd "$WORK/pcA/repo"
+check "marker for the first server" "$PB" use "$BASE" --project demo
+cd sub
+check "the sub-board has its own marker" "$PB" use "http://127.0.0.1:$SUB/projects" --project sub --here
+check "the parent's marker is untouched" grep -q "\"server\": \"$BASE\"" "$WORK/pcA/repo/.project-boards.json"
+cd deep
+check "the nearest marker wins" "$PB" where
+has "second server chosen" "http://127.0.0.1:$SUB/projects"
+has "second project chosen" "project  sub (from"
+check "tasks come from the sub-board's server" "$PB" tasks
+has "its own task" "sub task"
+cd "$WORK/pcA/repo"
+check "tasks come from the parent's server" "$PB" tasks
+has "the first server's task" "first task"
+# Hook and inbox follow the folder, with their own state for the one session.
+check "hook brief, first board" sh -c "echo '{\"hook_event_name\":\"SessionStart\",\"session_id\":\"two\"}' | \"$PB\" hook > \"$WORK/h1\"; grep -q 'Project Boards: demo' \"$WORK/h1\""
+check "hook brief, second board" sh -c "cd sub && echo '{\"hook_event_name\":\"SessionStart\",\"session_id\":\"two\"}' | \"$PB\" hook > \"$WORK/h2\"; grep -q 'Project Boards: sub' \"$WORK/h2\""
+check "one state file per board" sh -c "[ \$(ls \"\$XDG_CONFIG_HOME/project-boards/hook\" | grep -c '^two-') = 2 ]"
+check "inbox in each" sh -c "\"$PB\" inbox && cd sub && \"$PB\" inbox"
+# Tokens never cross: two stub servers log the Authorization header they get.
+node -e '
+const http = require("http"), fs = require("fs");
+for (const [port, file] of [[process.argv[1], process.argv[3]], [process.argv[2], process.argv[4]]]) {
+	http.createServer((req, res) => {
+		fs.appendFileSync(file, `${req.headers.authorization || "none"}\n`);
+		res.setHeader("Content-Type", "application/json");
+		res.end(req.url === "/api/health" ? "{\"ok\":true,\"app\":\"project-boards\",\"version\":\"1.0.0\"}" : "[]");
+	}).listen(Number(port), "127.0.0.1");
+}' $((PORT + 3)) $((PORT + 4)) "$WORK/stubA.log" "$WORK/stubB.log" &
+PIDS="$PIDS $!"
+i=0; until curl -fsS "http://127.0.0.1:$((PORT + 4))/api/health" >/dev/null 2>&1; do i=$((i + 1)); [ $i -lt 50 ] || exit 1; sleep 0.1; done
+mkdir -p "$WORK/pcA/one" "$WORK/pcA/two"
+printf '{"server":"http://127.0.0.1:%s","project":"x"}' $((PORT + 3)) > "$WORK/pcA/one/.project-boards.json"
+printf '{"server":"http://127.0.0.1:%s","project":"y"}' $((PORT + 4)) > "$WORK/pcA/two/.project-boards.json"
+printf '{"servers":{"http://127.0.0.1:%s":{"token":"tok-one"},"http://127.0.0.1:%s":{"token":"tok-two"}}}' $((PORT + 3)) $((PORT + 4)) > "$XDG_CONFIG_HOME/project-boards/credentials.json"
+check "inbox with the first token" sh -c "cd \"$WORK/pcA/one\" && \"$PB\" inbox"
+check "inbox with the second token" sh -c "cd \"$WORK/pcA/two\" && \"$PB\" inbox"
+check "the first server saw only its token" sh -c "grep -q 'Bearer tok-one' \"$WORK/stubA.log\" && ! grep -q 'tok-two' \"$WORK/stubA.log\""
+check "the second server saw only its token" sh -c "grep -q 'Bearer tok-two' \"$WORK/stubB.log\" && ! grep -q 'tok-one' \"$WORK/stubB.log\""
+check "where says which login" sh -c "cd \"$WORK/pcA/two\" && \"$PB\" where | grep -q '^login    yes'"
+# Another PC: the repo elsewhere, another OS layout. The marker names the project, so it needs no registered folder.
+mkdir -p "$WORK/pcB/some/where/else/x"
+cp "$WORK/pcA/repo/.project-boards.json" "$WORK/pcB/some/where/else/"
+cd "$WORK/pcB/some/where/else/x"
+check "the marker alone finds the project" "$PB" tasks
+has "on the other PC" "first task"
+# And without the project named: only a folder this PC registered can find it.
+printf '{"server":"%s"}' "$BASE" > "$WORK/pcB/some/where/else/.project-boards.json"
+check "no folder, no project" sh -c "! PB_MACHINE=pcb \"$PB\" tasks"
+check "this PC saves its folder" env PB_MACHINE=pcb "$PB" set --project demo --path "$WORK/pcB/some/where/else"
+check "now it finds it" env PB_MACHINE=pcb "$PB" tasks
+check "the other PC's folder is still there" sh -c "curl -fsS $BASE/api/projects/demo | grep -q \"$WORK/repo\""
+check "the board keeps a folder per machine" sh -c "curl -fsS $BASE/api/projects/demo | grep -q '\"pcb\"'"
+# A task's file is kept relative to the marker's folder, and read back against this PC's.
+cd "$WORK/pcA/repo"
+check "add a task with a file" "$PB" add --title "has a file" --file "$WORK/pcA/repo/docs/a.md"
+TID=$("$PB" tasks | sed -n 's/^[a-z]* *\([0-9]*\) .*has a file$/\1/p')
+check "stored relative, with forward slashes" sh -c "curl -fsS $BASE/api/projects/demo/tasks/$TID | grep -q '\"file\": \"docs/a.md\"'"
+cd "$WORK/pcB/some/where/else/x"
+printf '{"server":"%s","project":"demo"}' "$BASE" > "$WORK/pcB/some/where/else/.project-boards.json"
+check "read back against this PC's root" "$PB" task "$TID"
+has "fileHere is this PC's" "\"fileHere\": \"$WORK/pcB/some/where/else/docs/a.md\""
+check "a file outside the project stays as given" sh -c "$PB add --title outside --file /etc/hostname >/dev/null && curl -fsS $BASE/api/projects/demo/tasks | grep -q '\"file\": \"/etc/hostname\"'"
+check "pb hook install writes the bare command" sh -c "cd \"$WORK/pcA/repo/sub\" && \"$PB\" hook install && grep -q '\"command\": \"pb hook\"' .claude/settings.local.json && ! grep -q \"$WORK\" .claude/settings.local.json"
+# The installer links pb onto PATH from a folder of the user's own, and an upgrade through the link keeps the link.
+check "installer links pb onto PATH" sh -c "mkdir -p \"$HOME/.local/bin\" && curl -fsSL $BASE/install | PATH=\"$HOME/.local/bin:\$PATH\" sh -s -- \"$WORK/bin2\" && test -L \"$HOME/.local/bin/pb\" && PATH=\"$HOME/.local/bin:\$PATH\" pb version --local"
+check "upgrade through the link" sh -c "PATH=\"$HOME/.local/bin:\$PATH\" pb upgrade --force && test -L \"$HOME/.local/bin/pb\" && test -f \"$WORK/bin2/pb\""
+rm -f "$HOME/.local/bin/pb"
 echo "all passed"

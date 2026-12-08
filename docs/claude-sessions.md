@@ -62,8 +62,23 @@ and replaces itself. `pb version` compares without upgrading.
 
 ## Which project `pb` acts on
 
-In order: `--project <slug>`, else `$PB_PROJECT`, else the registered project whose `path` contains the current
-directory (the longest match). A command that needs a project and finds none says so.
+In order: `--project <slug>`, else `$PB_PROJECT`, else the `project` in the nearest `.project-boards.json`, else the
+registered project whose folder on this machine contains the current directory (the longest match; this machine's own
+entry in `paths`, else the one `path`). A command that needs a project and finds none says so.
+
+## Several boards, servers and PCs
+
+- The marker file (`.project-boards.json`: `server`, `project`) is committed; tokens (`~/.config/project-boards/credentials.json`,
+  one per server) never are. A clone on another PC, in any folder and on any OS, needs only `pb login` once per server.
+- A sub-folder with its own marker is its own board (`pb use <url> --project <slug> --here`). The nearest marker above the
+  current folder wins, for `pb` and for the hook; the hook keeps what it told a session per server and marker.
+- A machine has an id (`machine.json` beside the credentials, or `$PB_MACHINE`; `pb where` shows it). `pb register` and
+  `pb set --path` save this machine's folder under it, so PCs with the repo in different places do not overwrite each other.
+- Paths the board stores for a task (`pb add --file`, import-md) are POSIX-style and relative to the marker's folder
+  (else this machine's registered folder) when inside it; outside it they are kept as given. `pb task` adds `fileHere`.
+- `pb` is always called bare: the installers put it on PATH (the shell installer links it from `~/.local/bin` or `~/bin`
+  when that is on PATH; the Windows one adds its folder to the user's PATH and writes `pb.cmd` beside it), and the hook
+  entry is `pb hook`, never a path.
 
 `pb` picks the server from `PB_URL`, else `.project-boards.json` (found upward from the current directory), else the
 server it was installed from. If that server publishes a LAN address, `pb` falls back to it for the rest of the command
