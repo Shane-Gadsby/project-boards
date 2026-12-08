@@ -1523,6 +1523,26 @@ for (const b of $$('.tab')) {
 		renderTabs();
 	});
 }
+// Below 1100 px the header tools (Rules, Access, settings...) live behind one menu button.
+function setMenu(open) {
+	document.body.classList.toggle('menu-open', open);
+	$('#menu-btn').setAttribute('aria-expanded', String(open));
+}
+$('#menu-btn').addEventListener('click', (e) => {
+	e.stopPropagation();
+	setMenu(!document.body.classList.contains('menu-open'));
+});
+document.addEventListener('click', (e) => {
+	if (document.body.classList.contains('menu-open') && (!e.target.closest('#tools-menu') || e.target.closest('#tools-menu button'))) {
+		setMenu(false);
+	}
+});
+document.addEventListener('keydown', (e) => {
+	if (e.key === 'Escape' && document.body.classList.contains('menu-open')) {
+		setMenu(false);
+		$('#menu-btn').focus();
+	}
+});
 $('#open-settings').addEventListener('click', () => {
 	if (!openSettings()) {
 		return; // the project is still loading
