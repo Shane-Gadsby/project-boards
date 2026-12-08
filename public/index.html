@@ -9,25 +9,34 @@
 </head>
 <body>
 <header class="top">
-	<div class="brand">Project Boards</div>
-	<select id="project" aria-label="Project"></select>
-	<nav class="tabs" role="tablist">
-		<button class="tab" data-tab="handoffs" role="tab">Hand-offs <span class="badge" id="badge-handoffs"></span></button>
-		<button class="tab" data-tab="tasks" role="tab">Tasks <span class="badge muted" id="badge-tasks"></span></button>
-		<button class="tab" data-tab="docs" role="tab">Docs <span class="badge muted" id="badge-docs"></span></button>
-		<button class="tab" data-tab="procedures" role="tab">Procedures <span class="badge muted" id="badge-procedures"></span></button>
-		<button class="tab" data-tab="reports" role="tab">Reports <span class="badge" id="badge-reports"></span></button>
-		<button class="tab" data-tab="research" role="tab" title="Research any project has done, with its age">Research <span class="badge muted" id="badge-research"></span></button>
-	</nav>
-	<div class="spacer"></div>
-	<span class="locks" id="locks" hidden></span>
-	<span class="agents" id="agents" title="Sub-agents this project may run at once"></span>
-	<button class="icon" id="resync" title="Reload this project from the server" aria-label="Reload this project from the server">&#8635;</button>
-	<button id="open-updates" title="Check for a new version" hidden>Updates</button>
-	<button id="open-rules" title="Rules for every project">Rules</button>
-	<button id="open-access" title="Logins: who and what can use the boards">Access</button>
-	<button id="sign-in-out" hidden></button>
-	<button class="icon" id="open-settings" title="Project settings" aria-label="Project settings">&#9881;</button>
+	<div class="top-in">
+		<div class="brand"><span>Project Boards</span></div>
+		<select id="project" aria-label="Project"></select>
+		<div class="spacer"></div>
+		<div class="tools">
+			<button class="menu-btn" id="menu-btn" title="Menu" aria-label="Menu" aria-expanded="false" aria-controls="tools-menu">&#9776;</button>
+			<div class="tools-menu" id="tools-menu">
+				<span class="agents" id="agents" title="Sub-agents this project may run at once"></span>
+				<button class="icon" id="resync" title="Reload this project from the server" aria-label="Reload this project from the server"><span class="glyph">&#8635;</span><span class="lbl">Reload project</span></button>
+				<button id="open-updates" title="Check for a new version" hidden>Updates</button>
+				<button id="open-rules" title="Rules for every project">Rules</button>
+				<button id="open-access" title="Logins: who and what can use the boards">Access</button>
+				<button id="sign-in-out" hidden></button>
+				<button class="icon" id="open-settings" title="Project settings" aria-label="Project settings"><span class="glyph">&#9881;</span><span class="lbl">Project settings</span></button>
+			</div>
+		</div>
+		<span class="locks" id="locks" hidden></span>
+	</div>
+	<div class="top-in tabs-row">
+		<nav class="tabs" role="tablist">
+			<button class="tab" data-tab="handoffs" role="tab"><span class="ico" aria-hidden="true">&#9995;</span><span class="long">Hand-offs</span> <span class="badge" id="badge-handoffs"></span></button>
+			<button class="tab" data-tab="tasks" role="tab"><span class="ico" aria-hidden="true">&#9638;</span><span class="long">Tasks</span> <span class="badge muted" id="badge-tasks"></span></button>
+			<button class="tab" data-tab="docs" role="tab"><span class="ico" aria-hidden="true">&#128196;</span><span class="long">Docs</span> <span class="badge muted" id="badge-docs"></span></button>
+			<button class="tab" data-tab="procedures" role="tab"><span class="ico" aria-hidden="true">&#9745;</span><span class="long">Procedures</span><span class="short">Procs</span> <span class="badge muted" id="badge-procedures"></span></button>
+			<button class="tab" data-tab="reports" role="tab"><span class="ico" aria-hidden="true">&#9873;</span><span class="long">Reports</span> <span class="badge" id="badge-reports"></span></button>
+			<button class="tab" data-tab="research" role="tab" title="Research any project has done, with its age"><span class="ico" aria-hidden="true">&#128270;</span><span class="long">Research</span> <span class="badge muted" id="badge-research"></span></button>
+		</nav>
+	</div>
 </header>
 <div class="banner" id="banner" hidden></div>
 <div class="banner archived-banner" id="archived-banner" hidden>This project is archived and read-only. <button id="restore-project">Restore</button></div>
