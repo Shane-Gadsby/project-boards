@@ -72,7 +72,7 @@ token, then send `Authorization: Bearer <token>`.
 | GET | `/api/projects` | | every project's settings plus `counts {todo, active, done, inbox, waiting}`, sorted by name |
 | POST | `/api/projects` | `{slug, name, path?, description?, lanes?, maxSubagents?}` | 201 the project; 409 if the slug exists. Slug: `^[a-z0-9][a-z0-9-]{0,62}$`. `maxSubagents` defaults to 0. |
 | GET | `{p}` | | the project with counts |
-| PATCH | `{p}` | any of `name`, `path`, `description`, `banner`, `maxSubagents` (clamped 0-10), `lanes` (array of names or `{id, name}`; ids are slugified), `busy` (`{"<lane>|all": "text"}`; `""` clears that lane) | the project |
+| PATCH | `{p}` | any of `name`, `path`, `paths` (merged per machine id: `{"<id>": {name, path}}`, `null` removes), `description`, `banner`, `maxSubagents` (clamped 0-10), `lanes` (array of names or `{id, name}`; ids are slugified), `busy` (`{"<lane>|all": "text"}`; `""` clears that lane) | the project |
 
 | POST | `{p}/archive`, `{p}/unarchive` | | The project, hidden and read-only until restored: writes answer 409. Sessions in `/wait` are woken. |
 | DELETE | `{p}` | `{confirm: "<slug>"}` | Permanently removes the project, its media and share links. A signed-in browser only. |

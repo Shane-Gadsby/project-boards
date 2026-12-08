@@ -32,7 +32,8 @@ character outside `A-Za-z0-9._-` replaced by `_`.
 |---|---|---|
 | `slug` | string | Id, `^[a-z0-9][a-z0-9-]{0,62}$`; the folder name. |
 | `name`, `description` | string | Shown on the page. |
-| `path` | string | The project's folder on the client machines; `pb` matches it against the current directory. |
+| `path` | string | The folder the project was registered with; `pb` matches it against the current directory when this machine has no entry in `paths`. |
+| `paths` | object | Optional. `{<machine id>: {name, path}}`: each PC's own folder for the project (`pb register`, `pb set --path`). A PATCH merges it; `{"<id>": null}` forgets one. |
 | `maxSubagents` | 0-10 | Sub-agents a session may run at once (default 0). |
 | `lanes` | `[{id, name}]` | Hand-off columns; empty for one list. |
 | `banner` | string | One line under the top bar. |
