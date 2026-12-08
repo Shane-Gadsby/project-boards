@@ -12,8 +12,11 @@ data/
   auth-admin.json                 the password hash and the login mode (written by bin/pb-admin and the Access dialog)
   auth.json                       browser sessions and app tokens (hashes only; written by the server)
   shares.json                     docs' public share links: {token: {slug, id, created}}
+  procedures/<id>.json            global procedures (the seeds load here when it is empty); <id>.history.jsonl the last 50
+                                  versions, <id>.files/<name> the harness files attached to it
   projects/<slug>/
     project.json                  settings
+    procedures/                   the project's own procedures, the same layout
     tasks/<id>.json               one file per task
     handoffs/<id>.json            one file per hand-off
     docs/<id>.json                one file per doc: its current version, content included

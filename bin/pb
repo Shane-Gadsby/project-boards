@@ -9,7 +9,7 @@ const os = require('os');
 const path = require('path');
 const readline = require('readline');
 const crypto = require('crypto');
-const { execFileSync, spawn } = require('child_process');
+const { execFileSync, spawn, spawnSync } = require('child_process');
 
 // Bump on every change: the server reads this line to publish the version (GET /api/pb), and pb upgrade compares it.
 const VERSION = '1.17.0';
@@ -260,7 +260,7 @@ paths the board stores (pb add --file) are relative to the marker's folder.
   pb unarchive                      restore it (deleting a project is only possible on the board page)
   pb register <slug> --name <name> [--path <dir>] [--lanes "PC1,PC2"] [--max-subagents N] [--description <text>]
   pb settings                       show this project's settings (maxSubagents, lanes, banner, busy)
-  pb set [--max-subagents N] [--banner <text>] [--lanes "a,b"] [--name <n>] [--path <dir>] [--conventions <text>]
+  pb set [--max-subagents N] [--banner <text>] [--lanes "a,b"] [--name <n>] [--path <dir>] [--conventions <text>] [--procedures a,b]
          [--webhook <url>]... [--rm-webhook <url>] [--no-webhook]
                                     webhooks: the server POSTs {project, type, action, id, at} to each URL when anything on
                                     the project changes (http/https only; fire-and-forget, never slows a write).
@@ -284,6 +284,22 @@ paths the board stores (pb add --file) are relative to the marker's folder.
   pb research checked <id> [--note "what you verified"]   record that you re-verified the findings
   pb update <task> --research <id>  note in the task's log which research it relied on (with its date)
   pb rules                          the user's global rules (all projects): read and follow them every session
+  pb procs [--tag <t>] [--match <words>] [--json]   the known ways of testing (hidden display, silent audio, real-GPU Chrome...),
+                                    one line each: id, title, when to use it. Read the matching one BEFORE you run anything that
+                                    opens a window, plays sound, uses the GPU, drives a browser or measures speed. They are
+                                    global, with a project's own on top (pb set --procedures a,b pins some to the top of pb start)
+  pb proc <id> [--brief | --raw [--out <file>] | --history | --json]   one procedure in full; --brief is a compact block to paste
+                                    into a sub-agent's prompt (they never read notes or memory): rules, commands, required and
+                                    forbidden flags, the checks, traps, cleanup. --raw is the editable text
+  pb proc <id> --files <dir>        write its harness files (a Chrome launcher, an Xvfb capture script, silent-audio.sh) into <dir>
+  pb proc suggest "<what you are about to do>"   which procedures fit, why, and "not this one, because..."
+  pb proc check <id> [--only "<check>"] [--record]   run its checks HERE: PASS or FAIL per check with the fix; exit 1 if any failed
+  pb proc note <id> "<finding>"     a trap or change you found: it waits on the Procedures tab for the user to fold in or reject
+  pb proc verify <id> --ok ["note"] | --broke "<what happened>"   after you used it: records the date, you and the result
+  pb proc put <file|-> [--id <id>] [--here] [--note <why>]   create or change one from text (pb proc template prints the format:
+                                    a header block between --- lines, then "## Use when", "## Steps", "## Checks"... sections;
+                                    files named in its "files:" header are attached from next to it). Global unless --here
+  pb proc attach <id> <file>...     attach harness files; pb proc brief <id>... prints several briefs
   pb busy <lane|all> <text> [--ttl 30m]   show "Claude is using this - leave it alone" on a lane, naming this session;
                                     it is a lease that runs out (default 2 h; --ttl takes 90s, 30m, 2h, 1d) and any pb call
                                     from this session renews it, so a crashed session cannot leave a lane busy for good
@@ -322,6 +338,7 @@ paths the board stores (pb add --file) are relative to the marker's folder.
                                     --summary <text>: the task's pinned summary (where it stands, what was decided, what is
                                     left), shown above the log. Rewrite it when the log gets long; --summary "" clears it
                                     add/update also take --tag <t> / --untag <t> (repeatable)
+                                    --procedure <id> puts "[procedure <id>]" in the log note (also pb log <task> "text" --procedure <id>)
   pb wait-on-user <id> "note"       the task is done as far as you can take it and waits on a person: it moves to the Waiting
                                     column (state waiting-on-user) with the note as what it waits on. Moving it on with
                                     pb update <id> --state ... takes it out again
@@ -346,6 +363,7 @@ paths the board stores (pb add --file) are relative to the marker's folder.
   pb ask --title <t> --question <q> [--kind choice|text|look|steps|info] [--choice "Label|detail"]...
          [--default <label>] [--context <text>] [--lane <lane>] [--media <file>]... [--step "do|expect"]... [--id <id>]
          [--caption <text>]... [--variant "Label|caption|file"]... [--no-convert]
+         [--procedure <id>]         the procedure the screenshots or video were taken with (pb procs); a look without one warns
          [--reopen]                 an --id that is already answered is refused unless --reopen: it clears the old answer
                                     and asks again (otherwise the new question would never reach the inbox)
          [--task <id>]              link it to a task: when the user answers, the board writes the answer into that task's log
@@ -440,7 +458,7 @@ Depending on other projects (no registration needed; see ${BASE}/deps):
 // Flags that never take a value, so "pb deps --strict engine/83" keeps the ref.
 // How many of a task's newest log entries `pb task` shows when the task has a summary.
 const TASK_LOG_TAIL = 10;
-const BOOLEAN_FLAGS = new Set(['all', 'all-pending', 'archived', 'check', 'clear', 'dry-run', 'force', 'fresh', 'full', 'here', 'hidden', 'hide', 'json', 'local', 'meta', 'no-browser', 'no-convert', 'no-webhook', 'quiet', 'remove', 'reopen', 'short', 'strict', 'toc', 'unseen', 'until-change', 'verbose', 'wait', 'yes']);
+const BOOLEAN_FLAGS = new Set(['all', 'all-pending', 'archived', 'brief', 'check', 'clear', 'dry-run', 'force', 'fresh', 'full', 'here', 'hidden', 'hide', 'history', 'json', 'local', 'meta', 'no-browser', 'no-convert', 'no-webhook', 'quiet', 'raw', 'record', 'remove', 'reopen', 'short', 'strict', 'toc', 'unseen', 'until-change', 'verbose', 'wait', 'yes']);
 
 function args(argv) {
 	const out = { _: [] };
@@ -1157,15 +1175,20 @@ async function staleCommand(o) {
 	}
 	const r = await api('GET', `/api/projects/${enc(await resolveProject(o))}/stale?days=${enc(days)}`);
 	if (o.json) {
-		console.log(JSON.stringify(r, null, 2));
+		const procs = await api('GET', `/api/projects/${enc(await resolveProject(o))}/procedures`).catch(() => []);
+		console.log(JSON.stringify({ ...r, procedures: procs.filter((p) => p.status !== 'ok') }, null, 2));
 		return;
 	}
-	console.log(`Not touched for ${r.days}+ days: ${r.tasks.length} task${r.tasks.length === 1 ? '' : 's'}, ${r.handoffs.length} hand-off${r.handoffs.length === 1 ? '' : 's'}`);
+	const procedures = (await api('GET', `/api/projects/${enc(await resolveProject(o))}/procedures`).catch(() => [])).filter((p) => p.status !== 'ok');
+	console.log(`Not touched for ${r.days}+ days: ${r.tasks.length} task${r.tasks.length === 1 ? '' : 's'}, ${r.handoffs.length} hand-off${r.handoffs.length === 1 ? '' : 's'}, ${procedures.length} procedure${procedures.length === 1 ? '' : 's'} broken or not verified for ${PROC_STALE_DAYS}+ days`);
 	for (const t of r.tasks) {
 		console.log(`  task ${t.id} [${t.status}] ${t.days}d  ${t.title}${t.waitingOn ? `  (waiting on: ${t.waitingOn})` : ''}`);
 	}
 	for (const h of r.handoffs) {
 		console.log(`  hand-off ${h.id} [${h.kind}${h.lane ? `, ${h.lane}` : ''}] ${h.days}d  ${h.title}`);
+	}
+	for (const p of procedures) {
+		console.log(`  procedure ${p.id} [${procFlag(p) || p.status}]  ${p.title}`);
 	}
 }
 
@@ -1962,11 +1985,34 @@ function handoffLines(h) {
 // pb start: everything a fresh session needs, in one call and a few lines, in place of ensure + whoami + settings +
 // rules + inbox + tasks. Each part says "nothing" when empty rather than vanishing, so a quiet board reads as checked.
 // The SessionStart hook prints the same (pb hook).
+// The procedures in pb start: one line each (id and when to use it), the project's pinned ones first (the server sorts them),
+// and a line for the ones broken or not verified for 30 days, which a session should not trust blindly.
+function procedureIndex(list) {
+	if (!Array.isArray(list) || !list.length) {
+		return [];
+	}
+	const out = [`Procedures (${list.length}): before you run anything that opens a window, plays sound, uses the GPU, drives a browser or measures speed, read the matching one (pb proc <id>; pb proc suggest "<what you will do>"; pb proc <id> --brief for a sub-agent prompt; pb proc check <id>), and say which you used (pb look --procedure <id>)`];
+	for (const p of list) {
+		const word = p.status === 'broken' ? ' [BROKEN]' : '';
+		const changed = p.version > 1 && Date.now() - Date.parse(p.updated) < 7 * 86400000 ? ' [changed this week]' : '';
+		out.push(`  ${p.pinned ? '* ' : ''}${p.id}${word}${changed}: ${oneLine(String(p.useWhen || p.title).split(/(?<=\.)\s/)[0], 75)}`);
+	}
+	const broken = list.filter((p) => p.status === 'broken').map((p) => p.id);
+	const old = list.filter((p) => p.status === 'unverified' || p.status === 'stale').map((p) => p.id);
+	if (broken.length) {
+		out.push(`  Broken when last used: ${broken.join(', ')} (pb proc <id> says what happened)`);
+	}
+	if (old.length) {
+		out.push(`  Not verified for ${PROC_STALE_DAYS}+ days: ${old.slice(0, 6).join(', ')}${old.length > 6 ? ` and ${old.length - 6} more (pb stale lists them)` : ''} (pb proc verify <id> --ok after a clean run)`);
+	}
+	return out;
+}
+
 async function startBrief(slug) {
 	const P = `/api/projects/${enc(slug)}`;
 	const get = (p) => request('GET', p).then((r) => (r.ok ? r.data : null), () => null);
-	const [me, p, rules, inbox, active, all, edited, researchList, lockList] = await Promise.all([get('/api/auth/me'), get(P), get('/api/rules'), get(`${P}/inbox`),
-		get(`${P}/tasks?status=active&full=1`), get(`${P}/tasks`), editedDocs(slug), get('/api/research'), get('/api/locks')]);
+	const [me, p, rules, inbox, active, all, edited, researchList, lockList, procedures] = await Promise.all([get('/api/auth/me'), get(P), get('/api/rules'), get(`${P}/inbox`),
+		get(`${P}/tasks?status=active&full=1`), get(`${P}/tasks`), editedDocs(slug), get('/api/research'), get('/api/locks'), get(`${P}/procedures`)]);
 	if (!p) {
 		die(`no project ${slug} on ${BASE} (or this machine cannot read it: pb whoami)`);
 	}
@@ -1996,6 +2042,7 @@ async function startBrief(slug) {
 	if (researchList && researchList.entries.length) {
 		out.push(`${researchList.entries.length} research entries: pb research (check here before researching something yourself; nothing relevant, research it as usual)`);
 	}
+	out.push(...procedureIndex(procedures));
 	if (inbox && inbox.length) {
 		out.push(`Inbox (${inbox.length}): act on these first, then pb ack <id>`);
 		inbox.forEach((h) => handoffLines({ ...h, state: 'answered' }).forEach((l) => out.push(`  ${l}`)));
@@ -3035,6 +3082,359 @@ async function syncMirror(slug, o) {
 	console.log(`(${file} at seq ${m.seq})`);
 }
 
+// Procedures: known ways of testing, global with per-project additions (the server's lib/procedures.js). `pb procs` lists
+// them, `pb proc <id>` shows one, and the rest of `pb proc ...` is below. The checks run here, on this machine.
+const PROC_SECTIONS = [['useWhen', 'Use when'], ['dontUseWhen', "Don't use when"], ['prerequisites', 'Prerequisites'], ['requiredFlags', 'Required flags'],
+	['forbiddenFlags', 'Forbidden flags'], ['steps', 'Steps']];
+const PROC_AFTER = [['traps', 'Traps'], ['cleanup', 'Cleanup'], ['evidence', 'Evidence'], ['example', 'Example']];
+const PROC_STALE_DAYS = 30;
+
+async function procBase(o) {
+	let slug = null;
+	try {
+		slug = await findProject(o);
+	} catch {
+		// not in a project folder: the global list
+	}
+	return slug ? `/api/projects/${enc(slug)}/procedures` : '/api/procedures';
+}
+
+function procFlag(p, now = Date.now()) {
+	const v = p.lastVerified;
+	if (!v) {
+		return 'never verified';
+	}
+	if (v.ok === false) {
+		return `BROKEN ${v.at.slice(0, 10)}${v.note ? `: ${String(v.note).replace(/\s+/g, ' ').slice(0, 80)}` : ''}`;
+	}
+	const days = Math.floor((now - Date.parse(v.at)) / 86400000);
+	return days > PROC_STALE_DAYS ? `not verified for ${days} days` : '';
+}
+
+function oneLine(s, n) {
+	const t = String(s || '').replace(/\s+/g, ' ').trim();
+	return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+}
+
+async function procsCommand(o) {
+	const q = [typeof o.tag === 'string' ? `tag=${enc(o.tag)}` : '', typeof o.match === 'string' ? `match=${enc(o.match)}` : ''].filter(Boolean).join('&');
+	const list = await api('GET', `${await procBase(o)}${q ? `?${q}` : ''}`);
+	if (o.json) {
+		console.log(JSON.stringify(list, null, 2));
+		return;
+	}
+	if (!list.length) {
+		console.log('no procedure matches (pb procs lists all of them)');
+		return;
+	}
+	const w = Math.min(26, Math.max(...list.map((p) => p.id.length)));
+	for (const p of list) {
+		const flag = procFlag(p);
+		console.log(`${pad(p.id, w)}  ${oneLine(`${p.title}${p.useWhen ? ` | use when: ${p.useWhen}` : ''}`, 150)}${p.scope !== 'global' ? `  [${p.scope}]` : ''}${flag ? `  (${flag})` : ''}${p.notes ? `  (${p.notes} finding${p.notes === 1 ? '' : 's'} waiting for the user)` : ''}`);
+	}
+}
+
+function printProcedure(r) {
+	const out = [`# ${r.id}: ${r.title}`];
+	const v = r.lastVerified;
+	out.push([`v${r.version}`, r.scope, r.extends && r.extends !== r.id ? `extends ${r.extends}` : '', r.tags.length ? `tags ${r.tags.join(', ')}` : '', r.source ? `source: ${r.source}` : ''].filter(Boolean).join('; '));
+	out.push(v ? `Last verified: ${v.at.slice(0, 10)} by ${v.by}, ${v.ok ? 'worked' : 'BROKE'}${v.note ? `: ${v.note}` : ''}${procFlag(r) && v.ok ? ` (${procFlag(r)})` : ''}` : 'Last verified: never (pb proc verify <id> --ok after a clean run)');
+	const pending = (r.notes || []).filter((n) => n.status === 'pending');
+	if (pending.length) {
+		out.push(`Findings waiting for the user (${pending.length}): ${pending.map((n) => `${n.at.slice(0, 10)} ${n.by}${n.project ? `/${n.project}` : ''}: ${oneLine(n.text, 200)}`).join(' | ')}`);
+	}
+	for (const [k, label] of PROC_SECTIONS) {
+		if (r[k] && r[k].trim()) {
+			out.push(`\n## ${label}\n${r[k].trim()}`);
+		}
+	}
+	if ((r.checks || []).length) {
+		out.push(`\n## Checks (pb proc check ${r.id} runs them here: exit 0 is a pass)`);
+		for (const c of r.checks) {
+			out.push(`- ${c.name}${c.desc ? ` (${c.desc})` : ''}\n    ${c.run.split('\n').join('\n    ')}${c.fix ? `\n    fix: ${c.fix}` : ''}`);
+		}
+	}
+	for (const [k, label] of PROC_AFTER) {
+		if (r[k] && r[k].trim()) {
+			out.push(`\n## ${label}\n${r[k].trim()}`);
+		}
+	}
+	if ((r.files || []).length) {
+		out.push(`\n## Files\n${r.files.map((f) => `- ${f.name} (${f.size} bytes)`).join('\n')}\npb proc ${r.id} --files <dir> writes them`);
+	}
+	console.log(out.join('\n'));
+}
+
+// The files named in a procedure text's header (files: a.sh, b.mjs), found next to the text or in a files/ folder beside it.
+function headerFiles(text, dir) {
+	const head = /^---\n([\s\S]*?)\n---/.exec(text);
+	const m = head && /^files:\s*(.*)$/m.exec(head[1]);
+	return (m ? m[1].split(',').map((s) => s.trim()).filter(Boolean) : []).map((name) => ({ name, file: [path.join(dir, name), path.join(dir, 'files', name)].find((f) => fs.existsSync(f)) }));
+}
+
+async function attachFile(base, id, name, file) {
+	const r = await api('PUT', `${base}/${enc(id)}/files/${enc(name)}`, { content: fs.readFileSync(file, 'utf8') });
+	console.log(`attached ${r.name} (${r.size} bytes) to ${id}`);
+}
+
+const PROC_TEMPLATE = `---
+id: my-procedure
+title: What it does, in a few words
+tags: gui, audio
+triggers: words or phrases in a task that call for it, comma separated
+source: who found it, and when
+files: helper.sh, other.mjs
+---
+## Use when
+The situations this is for.
+
+## Don't use when
+What it gives wrong answers for, and what to use instead.
+
+## Prerequisites
+What must be installed or running.
+
+## Required flags
+- --flag: why
+
+## Forbidden flags
+- --other-flag: what goes wrong
+
+## Steps
+1. The exact commands.
+
+## Checks
+
+### sink exists
+\`\`\`sh
+pactl list short sinks | grep -q claude_silent && echo "the sink exists"
+\`\`\`
+Fix: pactl load-module module-null-sink sink_name=claude_silent
+
+## Traps
+- What has bitten someone, with the date.
+
+## Cleanup
+What to stop or delete afterwards, and how to do it without touching anyone else's.
+
+## Evidence
+What it produces (png, H.264 mp4, wav) and where.
+
+## Example
+A short script.
+
+## Brief
+The few lines a sub-agent needs (pb proc <id> --brief prints this with the flags and checks). Leave it out to use Steps.
+`;
+
+async function procCommand(o) {
+	const [first, ...rest] = o._;
+	const base = await procBase(o);
+	if (!first || first === 'help') {
+		die('pb proc <id> [--brief | --raw [--out f] | --history | --files <dir> | --json] | pb proc check|note|verify|attach|put|suggest|brief|template ... (pb help proc)');
+	}
+	if (first === 'template') {
+		process.stdout.write(PROC_TEMPLATE);
+		return;
+	}
+	if (first === 'put') {
+		const [file] = rest;
+		if (!file) {
+			die('pb proc put <file|-> [--id <id>] [--here] [--note "what changed"] (pb proc template prints the format; --here keeps it to this project instead of every project)');
+		}
+		const text = file === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(file, 'utf8');
+		const here = o.here ? await findProject(o) : null;
+		if (o.here && !here) {
+			die('--here needs a project (pass --project <slug>, or run it in the project folder)');
+		}
+		const target = here ? `/api/projects/${enc(here)}/procedures` : '/api/procedures';
+		const body = { markdown: text, ...(typeof o.id === 'string' ? { id: o.id } : {}), ...(typeof o.note === 'string' ? { note: o.note } : {}), ...(typeof o['if-version'] === 'string' ? { ifVersion: Number(o['if-version']) } : {}) };
+		const id = typeof o.id === 'string' ? o.id : (/^id:\s*(\S+)/m.exec(text) || [])[1];
+		let rec;
+		const had = id ? await request('GET', `${target}/${enc(id)}?raw=1`).then((r) => (r.ok ? r.data : null), () => null) : null;
+		const exists = !!had && (!here || had.scope !== 'global');
+		rec = await api(exists ? 'PUT' : 'POST', exists ? `${target}/${enc(id)}` : target, body);
+		console.log(`${exists ? (rec.version === had.version ? 'no change to' : 'updated') : 'created'} ${here ? 'project' : 'global'} procedure ${rec.id} (v${rec.version})`);
+		if (file !== '-') {
+			for (const f of headerFiles(text, path.dirname(path.resolve(file)))) {
+				if (f.file) {
+					await attachFile(target, rec.id, f.name, f.file);
+				} else {
+					console.error(`pb: note: ${f.name} is named in the header but was not found next to ${file} (or in its files/ folder)`);
+				}
+			}
+		}
+		return;
+	}
+	if (first === 'attach') {
+		const [id, ...files] = rest;
+		if (!id || !files.length) {
+			die('pb proc attach <id> <file>...   (a harness script or helper, text, up to 512 KB each)');
+		}
+		for (const f of files) {
+			await attachFile(base, id, path.basename(f), f);
+		}
+		return;
+	}
+	if (first === 'suggest') {
+		const text = rest.join(' ');
+		if (!text) {
+			console.log('Before you open a window, play a sound, use the GPU, drive a browser or measure speed, say what you are about to do:\n  pb proc suggest "screenshot the app under Wayland with sound"\nIt matches triggers and tags. Ask yourself: does it open a window? need the real GPU? depend on the renderer? make sound? get judged by eye? show behaviour over time?');
+			return;
+		}
+		const r = await api('GET', `${base}/suggest?text=${enc(text)}`);
+		if (o.json) {
+			console.log(JSON.stringify(r, null, 2));
+			return;
+		}
+		if (!r.suggested.length) {
+			console.log('no procedure matches that: pb procs lists them all, and nothing here means nothing is known, not that nothing applies');
+		}
+		for (const s of r.suggested) {
+			const flag = s.status === 'ok' ? '' : ` (${s.status})`;
+			console.log(`${s.id}${flag}: ${s.title}\n    why: ${s.reasons.join('; ')}\n    ${oneLine(s.useWhen, 150)}`);
+		}
+		for (const n of r.notThese) {
+			console.log(`not ${n.id}, because ${n.because}`);
+		}
+		if (r.suggested.length) {
+			console.log(`\nRead one with pb proc <id>, paste a sub-agent's version with pb proc <id> --brief, and run its checks with pb proc check <id>.`);
+		}
+		return;
+	}
+	if (first === 'brief') {
+		if (!rest.length) {
+			die('pb proc brief <id> [<id>...]');
+		}
+		process.stdout.write(`${await api('GET', `${base}/brief?ids=${enc(rest.join(','))}`)}\n`);
+		return;
+	}
+	if (first === 'note') {
+		const [id, ...words] = rest;
+		const text = words.join(' ');
+		if (!id || !text) {
+			die('pb proc note <id> "<what you found: a trap, a flag that failed, a step that changed>"');
+		}
+		const slug = await findProject(o).catch(() => null);
+		const n = await api('POST', `${base}/${enc(id)}/notes`, { text, ...(slug ? { project: slug } : {}) });
+		console.log(`noted on ${id}: it waits on the Procedures tab for the user to fold in or reject (${n.id})`);
+		return;
+	}
+	if (first === 'verify') {
+		const [id] = rest;
+		if (!id || (!o.ok && !o.broke)) {
+			die('pb proc verify <id> --ok ["note"] | --broke "what happened"   (after you used it: records the date, you and the result)');
+		}
+		const slug = await findProject(o).catch(() => null);
+		const broke = typeof o.broke === 'string';
+		if (o.broke && !broke) {
+			die('--broke needs what happened: pb proc verify <id> --broke "..."');
+		}
+		const r = await api('POST', `${base}/${enc(id)}/verify`, { ok: !o.broke, note: broke ? o.broke : typeof o.ok === 'string' ? o.ok : '', ...(slug ? { project: slug } : {}) });
+		console.log(`${id}: ${r.lastVerified.ok ? 'verified' : 'marked BROKEN (and noted for the user)'} ${r.lastVerified.at.slice(0, 10)} by ${r.lastVerified.by}`);
+		return;
+	}
+	if (first === 'check') {
+		return procCheck(o, base, rest[0]);
+	}
+	// pb proc <id> ...
+	const id = first;
+	if (o.brief) {
+		process.stdout.write(`${await api('GET', `${base}/${enc(id)}/brief`)}\n`);
+		return;
+	}
+	if (o.raw || o.out) {
+		const text = await api('GET', `${base}/${enc(id)}?format=markdown`);
+		if (typeof o.out === 'string') {
+			fs.writeFileSync(o.out, text);
+			console.log(`wrote ${o.out}: edit it and pb proc put ${o.out}`);
+		} else {
+			process.stdout.write(text);
+		}
+		return;
+	}
+	if (o.history) {
+		for (const h of await api('GET', `${base}/${enc(id)}/history`)) {
+			console.log(`v${h.version} ${h.at.slice(0, 16).replace('T', ' ')} ${h.by}${h.note ? `: ${h.note}` : ''}`);
+		}
+		return;
+	}
+	if (o.files !== undefined) {
+		if (typeof o.files !== 'string') {
+			die('pb proc <id> --files <dir>: the folder to write the harness files into (made if missing)');
+		}
+		const dir = path.resolve(o.files);
+		fs.mkdirSync(dir, { recursive: true });
+		const r = await api('GET', `${base}/${enc(id)}/files`);
+		for (const f of r.files) {
+			fs.writeFileSync(path.join(dir, f.name), f.content, { mode: f.mode === 'exec' ? 0o755 : 0o644 });
+			console.log(path.join(dir, f.name));
+		}
+		if (!r.files.length) {
+			console.log(`procedure ${id} has no files attached`);
+		}
+		return;
+	}
+	const r = await api('GET', `${base}/${enc(id)}`);
+	if (o.json) {
+		console.log(JSON.stringify(r, null, 2));
+		return;
+	}
+	printProcedure(r);
+}
+
+// pb proc check <id>: run each check here, print PASS or FAIL with the one line it said and the fix, exit 1 if any failed.
+// The procedure's files are written to a temporary folder first (named in $PB_PROC_FILES) so a check can call a script.
+async function procCheck(o, base, id) {
+	if (!id) {
+		die('pb proc check <id> [--only "<check name>"] [--record]   (runs the procedure\'s checks here; --record notes the result as a verify)');
+	}
+	const r = await api('GET', `${base}/${enc(id)}`);
+	const files = (await api('GET', `${base}/${enc(id)}/files`)).files;
+	let checks = r.checks || [];
+	if (typeof o.only === 'string') {
+		checks = checks.filter((c) => c.name === o.only);
+	}
+	if (!checks.length) {
+		console.log(`${id} has no checks${typeof o.only === 'string' ? ` named "${o.only}"` : ''}: nothing was run (read its steps with pb proc ${id})`);
+		return;
+	}
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), `pb-proc-${id}-`));
+	for (const f of files) {
+		fs.writeFileSync(path.join(dir, f.name), f.content, { mode: f.mode === 'exec' ? 0o755 : 0o644 });
+	}
+	let failed = 0;
+	try {
+		for (const c of checks) {
+			const run = spawnSync('bash', ['-c', c.run], { encoding: 'utf8', timeout: 120000, env: { ...process.env, PB_PROC_FILES: dir } });
+			if (run.error && run.error.code === 'ENOENT') {
+				die('pb proc check needs bash on this machine to run the checks');
+			}
+			const why = (String(`${run.stdout || ''}${run.stderr || ''}`).split('\n').map((l) => l.trim()).filter(Boolean)[0] || (run.status === 0 ? '' : `exit ${run.status === null ? 'by signal' : run.status}`)).replace(/^(PASS|FAIL)\b[^:]*:\s*/, '');
+			if (run.status === 0) {
+				console.log(`PASS ${c.name}${why ? `: ${why}` : ''}`);
+			} else {
+				failed += 1;
+				console.log(`FAIL ${c.name}${run.error && run.error.code === 'ETIMEDOUT' ? ': timed out after 120 s' : why ? `: ${why}` : ''}`);
+				if (c.fix) {
+					console.log(`     fix: ${c.fix}`);
+				}
+			}
+		}
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+	console.log(`${id}: ${checks.length - failed} of ${checks.length} checks passed`);
+	if (o.record) {
+		const slug = await findProject(o).catch(() => null);
+		await api('POST', `${base}/${enc(id)}/verify`, { ok: !failed, note: failed ? `pb proc check: ${failed} of ${checks.length} checks failed` : '', ...(slug ? { project: slug } : {}) });
+		console.log(`recorded: ${failed ? 'broken' : 'verified'}`);
+	}
+	if (failed) {
+		process.exit(1);
+	}
+}
+
 async function main() {
 	const [cmd, ...rest] = process.argv.slice(2);
 	const o = args(rest);
@@ -3158,6 +3558,9 @@ async function main() {
 				if (!was.path || was.path === (was.paths && was.paths[me.id] && was.paths[me.id].path)) {
 					body.path = path.resolve(o.path);
 				}
+			}
+			if (o.procedures !== undefined) {
+				body.procedures = String(o.procedures === true ? '' : o.procedures).split(',').map((s) => s.trim()).filter(Boolean);
 			}
 			if (o.lanes !== undefined) {
 				body.lanes = String(o.lanes === true ? '' : o.lanes).split(',').map((s) => s.trim()).filter(Boolean);
@@ -3315,7 +3718,7 @@ async function main() {
 			const [sub, task, entry, ...words] = o._;
 			// pb log <task> "text": add a note (what update --note does), the everyday case.
 			if (sub && !['edit', 'hide', 'unhide', 'rm'].includes(sub) && task) {
-				const t = await api('PATCH', `/api/projects/${enc(await resolveProject(o))}/tasks/${enc(sub)}`, { note: o._.slice(1).join(' ') });
+				const t = await api('PATCH', `/api/projects/${enc(await resolveProject(o))}/tasks/${enc(sub)}`, { note: `${typeof o.procedure === 'string' ? `[procedure ${o.procedure}] ` : ''}${o._.slice(1).join(' ')}` });
 				console.log(`ok ${t.id}: note added (v${t.version})`);
 				return;
 			}
@@ -3378,6 +3781,10 @@ async function main() {
 			// --research <id> says which research entry the work relied on (with its date), so a poor result traces back to it.
 			if (o.research !== undefined && o.research !== true && cmd !== 'add') {
 				body.note = [body.note, await researchNote(list(o.research).map(String))].filter(Boolean).join('\n');
+			}
+			// --procedure <id>: which procedure this was done with, in the log line, so "13.8 ms" says it came from Xvfb on the card.
+			if (typeof o.procedure === 'string') {
+				body.note = `[procedure ${o.procedure}] ${body.note || 'used this procedure'}`;
 			}
 			// --tag adds and --untag removes (both repeatable), so "pb update 83 --tag demo-app" keeps the other tags.
 			if (o.tag !== undefined || o.untag !== undefined) {
@@ -3506,7 +3913,7 @@ async function main() {
 				o.kind = o.kind || 'look';
 			}
 			const body = { kind: typeof o.kind === 'string' ? o.kind : 'choice' };
-			for (const k of ['id', 'title', 'question', 'context', 'default', 'lane', 'source', 'ref', 'task']) {
+			for (const k of ['id', 'title', 'question', 'context', 'default', 'lane', 'source', 'ref', 'task', 'procedure']) {
 				if (typeof o[k] === 'string') {
 					body[k] = o[k];
 				}
@@ -3541,6 +3948,10 @@ async function main() {
 				if (!o.kind) {
 					body.kind = 'look';
 				}
+			}
+			// Which procedure took the shots, so a "that looks wrong" can be traced to the way it was made or to the change.
+			if (body.kind === 'look' && !body.procedure) {
+				console.error('pb: warning: no --procedure <id> on this look: say which procedure took the screenshots or video (pb procs; pb proc suggest "<what you did>")');
 			}
 			if (body.kind === 'look' && !media.length) {
 				die('a look needs --media <screenshot or video> (global rules: screenshots for visual A/B, videos for anything over time)');
@@ -3689,6 +4100,10 @@ async function main() {
 		case 'key':
 			await keyCommand(o);
 			return;
+		case 'procs':
+			return procsCommand(o);
+		case 'proc':
+			return procCommand(o);
 		case 'docs':
 			await docsCommand(o);
 			return;

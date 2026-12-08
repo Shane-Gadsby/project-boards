@@ -26,6 +26,7 @@ const { searchBoard, staleBoard } = require('./lib/search');
 const machines = require('./lib/machines');
 const { createResearch } = require('./lib/research');
 const { createLocks } = require('./lib/locks');
+const { createProcedures } = require('./lib/procedures');
 
 const VERSION = '1.17.0';
 const ROOT = __dirname;
@@ -221,6 +222,7 @@ function normalizeProject(p) {
 		// Sub-agent slots taken now (pb slot take), and URLs told about each event (pb set --webhook): see lib/automations.js.
 		...(p.slots && typeof p.slots === 'object' && Object.keys(p.slots).length ? { slots: p.slots } : {}),
 		...(Array.isArray(p.webhooks) && p.webhooks.length ? { webhooks: p.webhooks.filter((u) => typeof u === 'string') } : {}),
+		...(Array.isArray(p.procedures) && p.procedures.length ? { procedures: p.procedures.filter((x) => typeof x === 'string') } : {}),
 		...(p.archived ? { archived: p.archived } : {}),
 		created: p.created || now(),
 		updated: p.updated || now(),
@@ -263,6 +265,7 @@ function deleteProject(proj) {
 	}
 	sseClients.delete(slug);
 	docs.removeProject(slug);
+	procs.removeProject(slug);
 	reports.removeProject(slug);
 	if (watchers[slug]) {
 		delete watchers[slug];
@@ -364,6 +367,11 @@ function logEvent(proj, ev) {
 	}
 	return line;
 }
+
+// Procedures: known ways of testing, global (data/procedures) with per-project additions (lib/procedures.js). The ones in
+// seeds/procedures/*.md are loaded when there are none, below, once the projects are known.
+const procs = createProcedures({ dataDir: DATA, projectDir: (s) => projectDir(s), httpError: (...a) => httpError(...a), now: () => now(), idRe: ID_RE, slugify: (t) => slugify(t),
+	seedDir: path.join(ROOT, 'seeds', 'procedures'), logEvent: (...a) => logEvent(...a), projects, broadcastAll: (ev) => { for (const p of projects.values()) { broadcast(p.meta.slug, ev); } } });
 
 // Leases, stale flags, answers into task logs and webhooks (lib/automations.js).
 const automations = createAutomations({ projects, now, saveProject, saveRecord, logEvent, handoffState: (h) => handoffState(h), httpError, ID_RE });
@@ -811,7 +819,7 @@ function upsertTask(proj, body, actor, { create = true, update = true } = {}) {
 // Hand-offs
 
 const HANDOFF_FIELDS = ['kind', 'title', 'question', 'context', 'choices', 'default', 'media', 'steps', 'lane', 'order',
-	'visible', 'source', 'ref', 'tags', 'task'];
+	'visible', 'source', 'ref', 'tags', 'task', 'procedure'];
 
 function validateHandoff(rec) {
 	if (!HANDOFF_KINDS.includes(rec.kind)) {
@@ -1714,6 +1722,78 @@ async function docsRoute(req, res, url, method, actor, who, proj, id, c) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Procedures routes (/api/procedures/... global, {p}/procedures/... the merged view of a project). pid is the procedure,
+// sub what of it (history, files, notes, verify, brief), sid a file name or a finding.
+
+async function proceduresRoute(req, res, url, method, actor, who, pslug, pid, sub, sid) {
+	const q = url.searchParams;
+	const by = String(req.headers['x-pb-session'] || '').slice(0, 60) || actor;
+	if (!pid) {
+		if (method === 'GET') {
+			return send(res, 200, procs.list(pslug, { tag: q.get('tag'), match: q.get('match') }));
+		}
+		if (method === 'POST') {
+			return send(res, 201, procs.upsert(pslug, await readBody(req), actor, { update: false, by }));
+		}
+	}
+	if (pid === 'suggest' && method === 'GET') {
+		return send(res, 200, procs.suggest(pslug, q.get('text') || ''));
+	}
+	if (pid === 'brief' && method === 'GET') {
+		const ids = (q.get('ids') || '').split(',').map((x) => x.trim()).filter(Boolean);
+		if (!ids.length) {
+			throw httpError(400, 'give ?ids=a,b');
+		}
+		return sendRaw(res, { format: 'markdown', content: ids.map((x) => procs.briefOf(pslug, x)).join('\n\n') });
+	}
+	if (pid && !sub) {
+		if (method === 'GET') {
+			if (q.get('format') === 'markdown') {
+				return sendRaw(res, { format: 'markdown', content: procs.markdown(pslug, pid) });
+			}
+			return send(res, 200, procs.get(pslug, pid, { raw: q.get('raw') === '1' }));
+		}
+		if (method === 'PUT' || method === 'PATCH') {
+			return send(res, 200, procs.upsert(pslug, { ...(await readBody(req)), id: pid }, actor, { create: method === 'PUT', by }));
+		}
+		if (method === 'DELETE') {
+			userOnly(actor);
+			return send(res, 200, procs.remove(pslug, pid, actor));
+		}
+	}
+	if (pid && sub === 'brief' && method === 'GET') {
+		return sendRaw(res, { format: 'markdown', content: procs.briefOf(pslug, pid) });
+	}
+	if (pid && sub === 'history' && method === 'GET') {
+		return send(res, 200, procs.history(pslug, pid));
+	}
+	if (pid && sub === 'verify' && method === 'POST') {
+		return send(res, 200, procs.verify(pslug, pid, await readBody(req), actor, by));
+	}
+	if (pid && sub === 'notes') {
+		if (method === 'POST') {
+			return send(res, 201, procs.addNote(pslug, pid, await readBody(req), actor, by));
+		}
+		if (method === 'PATCH' && sid) {
+			userOnly(actor);
+			return send(res, 200, procs.answerNote(pslug, pid, sid, await readBody(req), actor));
+		}
+	}
+	if (pid && sub === 'files') {
+		if (!sid && method === 'GET') {
+			return send(res, 200, { files: procs.listFiles(pslug, pid) });
+		}
+		if (sid && method === 'PUT') {
+			return send(res, 200, procs.putFile(pslug, pid, sid, (await readBody(req)).content, actor));
+		}
+		if (sid && method === 'DELETE') {
+			return send(res, 200, procs.removeFile(pslug, pid, sid, actor));
+		}
+	}
+	throw httpError(404, `no route ${method} ${url.pathname}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Auth routes (/api/auth/...) and what needs no login
 
 // Reachable without signing in, whatever the mode: the health check, signing in itself, getting pb, and the
@@ -2045,6 +2125,9 @@ async function route(req, res) {
 				return send(res, 200, globalRules);
 			}
 		}
+		if (a === 'procedures') {
+			return proceduresRoute(req, res, url, method, actor, who, null, slug, b, id);
+		}
 		if (a === 'format-requests' && !slug) {
 			const sys = systemProject();
 			if (method === 'GET') {
@@ -2187,6 +2270,15 @@ async function route(req, res) {
 							} else {
 								delete m.busy[lane];
 							}
+						}
+					}
+					if (body.procedures !== undefined) {
+						// The procedures this project pins: pb start lists them first.
+						const pins = [...new Set((Array.isArray(body.procedures) ? body.procedures : String(body.procedures).split(',')).map((x) => String(x).trim()).filter(Boolean))];
+						if (pins.length) {
+							m.procedures = pins;
+						} else {
+							delete m.procedures;
 						}
 					}
 					if (body.webhooks !== undefined) {
@@ -2409,6 +2501,9 @@ async function route(req, res) {
 				}
 				return send(res, 200, { released: releasedFor(proj), inbox: inboxOf(proj), sessions: sessionCount(slug) });
 			}
+			if (b === 'procedures') {
+				return proceduresRoute(req, res, url, method, actor, who, slug, id, c, d);
+			}
 			if (b === 'docs') {
 				return docsRoute(req, res, url, method, actor, who, proj, id, c);
 			}
@@ -2616,6 +2711,7 @@ async function route(req, res) {
 }
 
 loadAll();
+procs.seed();
 
 // The board's own project: format requests (and anything else about this server) land here as tasks.
 const SYSTEM_SLUG = 'project-boards';

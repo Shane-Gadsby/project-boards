@@ -15,6 +15,7 @@
 		<button class="tab" data-tab="handoffs" role="tab">Hand-offs <span class="badge" id="badge-handoffs"></span></button>
 		<button class="tab" data-tab="tasks" role="tab">Tasks <span class="badge muted" id="badge-tasks"></span></button>
 		<button class="tab" data-tab="docs" role="tab">Docs <span class="badge muted" id="badge-docs"></span></button>
+		<button class="tab" data-tab="procedures" role="tab">Procedures <span class="badge muted" id="badge-procedures"></span></button>
 		<button class="tab" data-tab="reports" role="tab">Reports <span class="badge" id="badge-reports"></span></button>
 		<button class="tab" data-tab="research" role="tab" title="Research any project has done, with its age">Research <span class="badge muted" id="badge-research"></span></button>
 	</nav>
@@ -73,6 +74,15 @@
 				<div id="doc-list" class="doc-list"></div>
 			</aside>
 			<div id="doc-pane" class="doc-pane"></div>
+		</div>
+	</section>
+	<section id="tab-procedures" class="tabpane" hidden>
+		<div class="docs-layout">
+			<aside class="docs-side">
+				<div class="docs-toolbar"><input id="proc-filter" class="filter" placeholder="Filter procedures (id, title, tags)"><button id="new-procedure" class="primary">New procedure</button></div>
+				<div id="proc-list" class="doc-list"></div>
+			</aside>
+			<div id="proc-pane" class="doc-pane"></div>
 		</div>
 	</section>
 	<section id="tab-reports" class="tabpane" hidden>
@@ -255,5 +265,6 @@
 <script src="/render.js"></script>
 <script src="/research.js"></script>
 <script src="/app.js"></script>
+<script src="/procs.js"></script>
 </body>
 </html>
