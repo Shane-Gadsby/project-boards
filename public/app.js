@@ -122,10 +122,33 @@ function idCompare(a, b) {
 
 async function loadProjects() {
 	state.projects = await api('GET', '/api/projects');
+	renderPicker();
+}
+
+// The picker's per-project number: hand-offs waiting on the user. The open project shows what the page itself holds
+// (it follows events at once); the others show the server's summary, which refreshCounts keeps current.
+function pickerLabel(p) {
+	const n = p.slug === state.slug && state.project && state.project.slug === p.slug ? localCounts().waiting : p.counts.waiting;
+	return `${p.name}${n ? ` (${n})` : ''}`;
+}
+
+function renderPicker() {
 	const sel = $('#project');
-	const option = (p) => `<option value="${esc(p.slug)}">${esc(p.name)}${p.counts.waiting ? ` (${p.counts.waiting})` : ''}</option>`;
 	const active = state.projects.filter((p) => !p.archived);
 	const archived = state.projects.filter((p) => p.archived);
+	// Same projects as the options already there: only change their text, so an open dropdown is not rebuilt under the user.
+	const same = [...sel.options].filter((o) => o.value !== '__add').map((o) => o.value + (o.parentNode.tagName === 'OPTGROUP' ? '*' : '')).join()
+		=== [...active.map((p) => p.slug), ...archived.map((p) => `${p.slug}*`)].join();
+	if (same) {
+		for (const p of state.projects) {
+			const o = [...sel.options].find((x) => x.value === p.slug);
+			if (o && o.textContent !== pickerLabel(p)) {
+				o.textContent = pickerLabel(p);
+			}
+		}
+		return;
+	}
+	const option = (p) => `<option value="${esc(p.slug)}">${esc(pickerLabel(p))}</option>`;
 	sel.innerHTML = active.map(option).join('') + '<option value="__add">+ Add a project...</option>' +
 		(archived.length ? `<optgroup label="Archived">${archived.map(option).join('')}</optgroup>` : '');
 	if (state.slug) {
@@ -180,6 +203,7 @@ async function selectProject(slug) {
 	$('#empty').hidden = true;
 	connectEvents();
 	renderAll();
+	refreshCounts();
 }
 
 // Fill state from the server. False if the user moved to another project while this was loading.
@@ -257,7 +281,8 @@ function connectEvents(reconnecting = false) {
 			state.sessions = ev.sessions || 0;
 			renderNotify();
 			if (connected) {
-				resync().catch(() => {});
+				// Then the counts of every project: the stream was down, so the other boards may have moved too.
+				resync().catch(() => {}).then(refreshCounts);
 			}
 			connected = true;
 		} else if (ev.type === 'waiters') {
@@ -382,8 +407,49 @@ setInterval(checkEvents, 10000);
 document.addEventListener('visibilitychange', () => {
 	if (!document.hidden) {
 		checkEvents();
+		refreshCounts();
 	}
 });
+
+// The counts go stale when events are missed (a sleeping laptop, a restart) and for every project but the open one,
+// which has no event stream. So ask GET /api/projects now and then: the server answers an unchanged list with a 304
+// and no body (ETag), so this is cheap. The open project's numbers are checked against what the page holds; a
+// difference means an event was lost, and the board is loaded again.
+const COUNTS_MS = 45000;
+let countsBusy = false;
+let mismatchSeen = '';
+async function refreshCounts() {
+	if (countsBusy || !state.slug) {
+		return;
+	}
+	countsBusy = true;
+	try {
+		state.projects = await api('GET', '/api/projects');
+		const here = state.projects.find((p) => p.slug === state.slug);
+		const mine = localCounts();
+		const diff = here && state.project && state.project.slug === state.slug ? ['waiting', 'active', 'docs', 'reports'].filter((k) => mine[k] !== here.counts[k]) : [];
+		renderPicker();
+		const sig = diff.map((k) => `${k}:${mine[k]}/${here.counts[k]}`).join();
+		// Once per difference: if the page and the server disagree on what a count means, loading again would not fix it.
+		if (sig && sig !== mismatchSeen) {
+			mismatchSeen = sig;
+			await resync();
+			renderBadges();
+		} else if (!sig) {
+			mismatchSeen = '';
+		}
+	} catch {
+		// Offline or restarting: the stream's reconnect and the next tick try again.
+	} finally {
+		countsBusy = false;
+	}
+}
+setInterval(() => {
+	if (!document.hidden) {
+		refreshCounts();
+	}
+}, COUNTS_MS);
+window.addEventListener('online', refreshCounts);
 
 function renderNotify() {
 	const answered = [...state.handoffs.values()].filter((h) => handoffState(h) === 'answered').length;
@@ -455,6 +521,10 @@ function isComplete(h) {
 }
 
 function handoffState(h) {
+	// Withdrawn before the user answered: finished (server.js has the same rule, so the counts agree).
+	if (h.withdrawnAt && !h.userUpdatedAt) {
+		return 'acted';
+	}
 	if (h.kind === 'message') {
 		return h.ackedAt && h.ackedAt >= (h.userUpdatedAt || '') ? 'acted' : 'answered';
 	}
@@ -512,14 +582,25 @@ function renderTabs() {
 	renderProcedures(); // public/procs.js
 }
 
+// The counts on the tabs and in the picker, worked out here the way projectSummary does on the server (server.js), so a
+// refresh never moves them. refreshCounts compares the two.
+function localCounts() {
+	return {
+		waiting: [...state.handoffs.values()].filter((h) => h.visible !== false && handoffState(h) === 'pending' && h.kind !== 'info').length,
+		active: [...state.tasks.values()].filter((t) => t.status === 'active').length,
+		docs: state.docs.size,
+		reports: [...state.reports.values()].filter((r) => r.status === 'new').length,
+	};
+}
+
 function renderBadges() {
-	const waiting = [...state.handoffs.values()].filter((h) => h.visible !== false && handoffState(h) === 'pending' && h.kind !== 'info').length;
+	const { waiting, active, docs, reports } = localCounts();
 	$('#badge-handoffs').textContent = waiting || '';
-	const active = [...state.tasks.values()].filter((t) => t.status === 'active').length;
 	$('#badge-tasks').textContent = active ? `${active} active` : '';
-	$('#badge-docs').textContent = state.docs.size || '';
-	$('#badge-reports').textContent = [...state.reports.values()].filter((r) => r.status === 'new').length || '';
+	$('#badge-docs').textContent = docs || '';
+	$('#badge-reports').textContent = reports || '';
 	document.title = waiting ? `(${waiting}) Project Boards` : 'Project Boards';
+	renderPicker();
 }
 
 // Replace a container's children with rendered items, reusing a node when its record's version is unchanged and
