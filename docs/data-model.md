@@ -6,6 +6,8 @@ server process writes them; it loads them all at start and keeps them in memory.
 ```
 data/
   rules.json                      the global rules
+  research/<id>.json              research entries (every project's), with <id>.history.jsonl; research-settings.json: the age limits
+  locks.json                      the held named locks (every project's)
   watchers.json                   who is waiting on which tasks (dependency checks with a `from`)
   auth-admin.json                 the password hash and the login mode (written by bin/pb-admin and the Access dialog)
   auth.json                       browser sessions and app tokens (hashes only; written by the server)
@@ -124,6 +126,20 @@ answers from sessions that filtered on it.)
 
 `data/rules.json`: `{rules: [{id, text}], updated, version, by}`. Created with the two default rules (screenshots for
 visual A/B, videos for anything over time) when missing.
+
+## Research
+
+`data/research/<id>.json`: `{id, title, question, findings, sources: [link], tags, projects, producedBy, created,
+createdBy, updated, lastChecked, lastCheckedBy, checks: [{at, by, note}], version}`; ids count up from 1. Not under a
+project: every project's sessions read the same entries. `<id>.history.jsonl` keeps the last 50 versions, findings
+included. `data/research-settings.json`: `{warnDays, staleDays}` (30 and 90 unless changed on the Research tab, or
+`PB_RESEARCH_WARN_DAYS` / `PB_RESEARCH_STALE_DAYS` before the first change). Reads add `ageDays`, `checkedDays`, `level`
+(`fresh`, `old`, `stale`, counted from `lastChecked`) and `warning`; they are not stored.
+
+## Locks
+
+`data/locks.json`: `{<name>: {what, session, since, ttlMin, expires}}`. A lease like a busy lane (lib/automations.js): the
+holder's calls renew it, the sweep lets it go when it runs out (`PB_LOCK_TTL_MIN`, default 60).
 
 ## Watchers
 

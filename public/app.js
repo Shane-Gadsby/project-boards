@@ -133,7 +133,7 @@ async function loadProjects() {
 	}
 }
 
-const TABS = ['handoffs', 'tasks', 'docs', 'reports'];
+const TABS = ['handoffs', 'tasks', 'docs', 'reports', 'research'];
 
 // #/<project>/<tab>, and #/<project>/docs/<doc id> for an open doc.
 function routeFromHash() {
@@ -215,6 +215,10 @@ async function resync() {
 	}
 	for (const what of ['header', 'handoffs', 'tasks', 'docs', 'reports']) {
 		scheduleRender(what);
+	}
+	refreshLocks();
+	if (research.loadedAt) {
+		loadResearch();
 	}
 	if (state.openTask) {
 		openTask(state.openTask, true);
@@ -309,6 +313,8 @@ function connectEvents(reconnecting = false) {
 				}
 			}
 			scheduleRender('reports');
+		} else if (ev.type === 'research' || ev.type === 'locks') {
+			researchEvent(ev);
 		} else if (ev.type === 'watchers') {
 			state.neededBy = ev.record || {};
 			scheduleRender('tasks');
@@ -486,6 +492,7 @@ function renderHeader() {
 	$('#agents').title = slots.map((x) => `${x.session || '?'}${x.label ? `: ${x.label}` : ''} (runs out in ${untilTime(x.expires)})`).join('\n');
 	document.body.classList.toggle('archived', !!p.archived);
 	$('#archived-banner').hidden = !p.archived;
+	renderLocks();
 }
 
 function renderTabs() {
@@ -496,6 +503,10 @@ function renderTabs() {
 	$('#tab-tasks').hidden = state.tab !== 'tasks';
 	$('#tab-docs').hidden = state.tab !== 'docs';
 	$('#tab-reports').hidden = state.tab !== 'reports';
+	$('#tab-research').hidden = state.tab !== 'research';
+	if (state.tab === 'research') {
+		researchShown();
+	}
 }
 
 function renderBadges() {

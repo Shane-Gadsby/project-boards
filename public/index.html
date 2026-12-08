@@ -16,8 +16,10 @@
 		<button class="tab" data-tab="tasks" role="tab">Tasks <span class="badge muted" id="badge-tasks"></span></button>
 		<button class="tab" data-tab="docs" role="tab">Docs <span class="badge muted" id="badge-docs"></span></button>
 		<button class="tab" data-tab="reports" role="tab">Reports <span class="badge" id="badge-reports"></span></button>
+		<button class="tab" data-tab="research" role="tab" title="Research any project has done, with its age">Research <span class="badge muted" id="badge-research"></span></button>
 	</nav>
 	<div class="spacer"></div>
+	<span class="locks" id="locks" hidden></span>
 	<span class="agents" id="agents" title="Sub-agents this project may run at once"></span>
 	<button class="icon" id="resync" title="Reload this project from the server" aria-label="Reload this project from the server">&#8635;</button>
 	<button id="open-updates" title="Check for a new version" hidden>Updates</button>
@@ -88,6 +90,18 @@
 				<div id="report-list" class="doc-list"></div>
 			</aside>
 			<div id="report-pane" class="doc-pane"></div>
+		</div>
+	</section>
+	<section id="tab-research" class="tabpane" hidden>
+		<div class="docs-layout">
+			<aside class="docs-side">
+				<div class="docs-toolbar"><input id="research-filter" class="filter" placeholder="Filter research (title, question, tags)"><button id="new-research" class="primary">New entry</button></div>
+				<div id="research-list" class="doc-list"></div>
+				<form id="research-limits" class="research-limits" title="How old findings get before the warning grows, counted from the last check">
+					<span>Old after <input id="research-warn" type="number" min="0" aria-label="Days until old"> days, stale after <input id="research-stale" type="number" min="0" aria-label="Days until stale"> days</span> <button type="submit">Set</button>
+				</form>
+			</aside>
+			<div id="research-pane" class="doc-pane"></div>
 		</div>
 	</section>
 	<section id="empty" class="empty" hidden></section>
@@ -239,6 +253,7 @@
 
 <div id="lightbox" class="lightbox" hidden></div>
 <script src="/render.js"></script>
+<script src="/research.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
