@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.19.0 (2026-12-08)
+
+A layout overhaul of the board page (task 71). Spacing, padding, margins and type sizes now follow one system, and
+the page works from phones to wide screens.
+
+- **One system:** spacing in 4 px steps, five type sizes (12, 14, 16, 20, 28 px) and two corner radii, in place of
+  15 font sizes, 51 paddings and 41 margins.
+- **One frame:** the header, tabs and content share a 1440 px frame with 16, 24 or 32 px side margins by width.
+- **A new header:** the project and tools on the first row, the tabs on their own row that scrolls when they do not
+  fit, so new tabs never wrap the header. Below 1100 px the tools (Rules, Access, Reload, settings) sit behind a
+  ☰ menu. On phones the tabs become a bottom bar with icons.
+- **Docs, Procedures, Reports and Research:** the list is 300 to 420 px wide (260 px on mid-size screens); an empty
+  pane is a dashed outline, hidden on phones; doc text is 16 px with a capped line length.
+- **Phones:** 40 px touch targets, a full-width task drawer with its labels above the values, and room above the
+  bottom bar.
+
 ## 1.18.0 (2026-12-08)
 
 Shared test procedures, shared research, locks across projects, and boards that work across PCs. Includes 1.17.0,
