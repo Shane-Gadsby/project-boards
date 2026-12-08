@@ -9,7 +9,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 D="$WORK/$NAME"
 mkdir -p "$D/bin" "$D/docs" "$D/packaging"
-cp -r "$ROOT/server.js" "$ROOT/lib" "$ROOT/public" "$ROOT/LICENSE" "$D/"
+cp -r "$ROOT/server.js" "$ROOT/lib" "$ROOT/public" "$ROOT/seeds" "$ROOT/LICENSE" "$D/"
 cp "$ROOT/bin/pb" "$ROOT/bin/pb-admin" "$D/bin/"
 cp "$ROOT/docs/install-rhel.md" "$D/docs/"
 cp -r "$ROOT/packaging/rhel" "$D/packaging/"

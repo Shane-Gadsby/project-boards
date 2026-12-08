@@ -12,7 +12,7 @@ const crypto = require('crypto');
 const { execFileSync, spawn, spawnSync } = require('child_process');
 
 // Bump on every change: the server reads this line to publish the version (GET /api/pb), and pb upgrade compares it.
-const VERSION = '1.17.0';
+const VERSION = '1.18.0';
 
 // Where pb self-update looks: the latest published release, which has pb and pb.sha256 attached. Drafts and pre-releases
 // are not offered.
@@ -3130,13 +3130,16 @@ async function procsCommand(o) {
 	const w = Math.min(26, Math.max(...list.map((p) => p.id.length)));
 	for (const p of list) {
 		const flag = procFlag(p);
-		console.log(`${pad(p.id, w)}  ${oneLine(`${p.title}${p.useWhen ? ` | use when: ${p.useWhen}` : ''}`, 150)}${p.scope !== 'global' ? `  [${p.scope}]` : ''}${flag ? `  (${flag})` : ''}${p.notes ? `  (${p.notes} finding${p.notes === 1 ? '' : 's'} waiting for the user)` : ''}`);
+		console.log(`${pad(p.id, w)}  ${oneLine(`${p.title}${p.useWhen ? ` | use when: ${p.useWhen}` : ''}`, 150)}${p.scope !== 'global' ? `  [${p.scope}]` : ''}${p.review && p.review !== 'approved' ? `  [${p.review}: not yet approved by the user]` : ''}${flag ? `  (${flag})` : ''}${p.notes ? `  (${p.notes} finding${p.notes === 1 ? '' : 's'} waiting for the user)` : ''}`);
 	}
 }
 
 function printProcedure(r) {
 	const out = [`# ${r.id}: ${r.title}`];
 	const v = r.lastVerified;
+	if (r.review && r.review !== 'approved') {
+		out.push(`[${r.review}: a session's suggestion, not yet approved by the user]`);
+	}
 	out.push([`v${r.version}`, r.scope, r.extends && r.extends !== r.id ? `extends ${r.extends}` : '', r.tags.length ? `tags ${r.tags.join(', ')}` : '', r.source ? `source: ${r.source}` : ''].filter(Boolean).join('; '));
 	out.push(v ? `Last verified: ${v.at.slice(0, 10)} by ${v.by}, ${v.ok ? 'worked' : 'BROKE'}${v.note ? `: ${v.note}` : ''}${procFlag(r) && v.ok ? ` (${procFlag(r)})` : ''}` : 'Last verified: never (pb proc verify <id> --ok after a clean run)');
 	const pending = (r.notes || []).filter((n) => n.status === 'pending');
@@ -3254,7 +3257,7 @@ async function procCommand(o) {
 		const had = id ? await request('GET', `${target}/${enc(id)}?raw=1`).then((r) => (r.ok ? r.data : null), () => null) : null;
 		const exists = !!had && (!here || had.scope !== 'global');
 		rec = await api(exists ? 'PUT' : 'POST', exists ? `${target}/${enc(id)}` : target, body);
-		console.log(`${exists ? (rec.version === had.version ? 'no change to' : 'updated') : 'created'} ${here ? 'project' : 'global'} procedure ${rec.id} (v${rec.version})`);
+		console.log(`${exists ? (rec.version === had.version ? 'no change to' : 'updated') : 'created'} ${here ? 'project' : 'global'} procedure ${rec.id} (v${rec.version})${rec.review === 'suggested' ? ': a suggestion until the user approves, rejects or defers it on the board (it is usable meanwhile, marked as suggested)' : ''}`);
 		if (file !== '-') {
 			for (const f of headerFiles(text, path.dirname(path.resolve(file)))) {
 				if (f.file) {

@@ -39,7 +39,7 @@ getent passwd project-boards >/dev/null || useradd --system --gid project-boards
 # A staged copy and a swap, so a failure part way leaves the running version whole.
 rm -rf "$APP.new" "$APP.old"
 mkdir -p "$APP.new"
-cp -r "$HERE/server.js" "$HERE/lib" "$HERE/public" "$HERE/bin" "$HERE/docs" "$HERE/VERSION" "$APP.new/"
+cp -r "$HERE/server.js" "$HERE/lib" "$HERE/public" "$HERE/seeds" "$HERE/bin" "$HERE/docs" "$HERE/VERSION" "$APP.new/"
 # The service cannot see home folders (ProtectHome) and runs as its own user, so a Node.js in one, like nvm's in /root,
 # is copied in. Run this again to pick up a newer one.
 NODE_REAL=$(readlink -f "$NODE_OK")

@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.18.0 (2026-12-08)
+
+Shared test procedures, shared research, locks across projects, and boards that work across PCs. Includes 1.17.0,
+which was not released.
+
+- **Test procedures** (tasks 61-63, 65, 66): a global catalogue with per-project overrides and `extends`, seeded
+  with 24 procedures. They cover hidden displays, black frames, the GPU under Xvfb, silent audio, H.264 video,
+  Godot, Blender, browsers, cleanup and more.
+  - `pb procs`, `pb proc <id> [--brief]`, `pb proc suggest`.
+  - `pb proc check` runs the procedure's checks on this machine.
+  - `pb proc note`, `verify` and `put`.
+  - A Procedures tab; findings wait for the user to fold in or reject.
+  - `pb start` prints the index; `--procedure` on looks and log notes.
+  - Harness files ship with the procedures: a Chrome CDP harness, an Xvfb capture script with the black-frame restart,
+    and the silent-audio script.
+  - The browser procedures hold this machine's measured table. Headed Chrome in Xvfb gets the real WebGPU adapter;
+    headless gets SwiftShader or nothing; `--use-angle=vulkan` puts WebGL2 on the card.
+- **Suggested procedures:** the Procedures tab is the central reference, and sessions are told to look there first.
+  A new procedure from a session is a suggestion: usable at once, marked "suggested", until the user approves,
+  rejects or defers it. Rejected ones are kept hidden so they are not sent again. Findings can be deferred too.
+- **Onboarding:** a new "Use the board efficiently" section (one-call start, narrow queries, change feeds, one-call
+  writes, summaries, briefs for sub-agents). The Procedures, Research and Locks sections are in the overview and
+  the memory note; the cheat sheet is v3. /whatsnew tells enrolled projects to refresh their memory note.
+- **Research** (task 70): full, dated research findings shared by every project. `pb research`, `put` and `checked`,
+  plus a Research tab and search. Every read shows its age and a warning, OLD past 30 days and STALE past 90.
+  `pb update --research <id>` notes which findings the work relied on.
+- **Locks** (task 67): named locks shared by every project, held by a session and renewed while it works. `pb lock`
+  (with `--wait`), `pb unlock`, `pb locks`; the board header shows held locks.
+- **Several boards and hosts** (task 68):
+  - `.project-boards.json` now picks the project for every command.
+  - Each PC keeps its own folder for a project.
+  - A task's file is stored relative to the project.
+  - `pb use --here` makes a sub-board.
+  - Hook state is kept per board.
+  - The installer links pb onto PATH.
+- **Counts stay current** (task 69): tab badges and the project picker are re-checked every 45 s, when the tab comes
+  back into view and after a reconnect. The picker updates for every project, not just the open one.
+- Releases now ship `seeds/` (the starting procedures).
+
 ## 1.17.0 (2026-12-08)
 
 Fewer tokens per session, less bookkeeping, and an API that scripts can use. Includes 1.16.1, which was not released

@@ -3,7 +3,7 @@
 // one, edits it as text (the same format as `pb proc put`), and is where the user folds in or rejects the findings that
 // Claude sessions send with `pb proc note`. Plain script; uses $, el, esc, md, api, P, ago, state from app.js.
 
-const procState = { slug: null, list: [], view: 'none', id: null, rec: null, edit: null, filter: '', notes: [], loading: false };
+const procState = { slug: null, list: [], view: 'none', id: null, rec: null, edit: null, filter: '', notes: [], suggested: [], loading: false };
 const PROC_SECTIONS = [['useWhen', 'Use when'], ['dontUseWhen', "Don't use when"], ['prerequisites', 'Prerequisites'], ['requiredFlags', 'Required flags'],
 	['forbiddenFlags', 'Forbidden flags'], ['steps', 'Steps']];
 const PROC_AFTER = [['traps', 'Traps'], ['cleanup', 'Cleanup'], ['evidence', 'Evidence'], ['example', 'Example'], ['brief', 'Brief (for a sub-agent prompt)']];
@@ -61,6 +61,7 @@ async function refreshProcedures() {
 			}
 		}
 		procState.notes.sort((a, b) => (a.at < b.at ? 1 : -1));
+		procState.suggested = list.filter((x) => x.review === 'suggested');
 		if (procState.id && !list.some((x) => x.id === procState.id)) {
 			procState.view = 'none';
 			procState.id = null;
@@ -98,8 +99,9 @@ function procedureChanged() {
 
 function drawProcedures() {
 	const badge = $('#badge-procedures');
-	badge.textContent = procState.notes.length ? `${procState.notes.length} to read` : procState.list.length || '';
-	badge.classList.toggle('muted', !procState.notes.length);
+	const waiting = procState.notes.length + (procState.suggested || []).length;
+	badge.textContent = waiting ? `${waiting} to read` : procState.list.length || '';
+	badge.classList.toggle('muted', !waiting);
 	if (state.tab !== 'procedures') {
 		return;
 	}
@@ -112,9 +114,11 @@ function drawProcedureList() {
 	const items = procState.list.filter((p) => !f || `${p.id} ${p.title} ${p.tags.join(' ')} ${p.useWhen}`.toLowerCase().includes(f));
 	const nodes = [];
 	const n = procState.notes.length;
-	const inbox = el(`<button type="button" class="doc-item proc-inbox${procState.view === 'inbox' ? ' active' : ''}"${n ? '' : ' disabled'}>
-		<span class="doc-title">${n ? `${n} finding${n === 1 ? '' : 's'} waiting for you` : 'No findings waiting'}</span>
-		<span class="doc-meta"><span>${n ? 'Claude sessions found something while using a procedure: fold it in or reject it' : 'Sessions add them with pb proc note'}</span></span></button>`);
+	const ns = (procState.suggested || []).length;
+	const waitingText = [ns ? `${ns} suggested procedure${ns === 1 ? '' : 's'}` : '', n ? `${n} finding${n === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+	const inbox = el(`<button type="button" class="doc-item proc-inbox${procState.view === 'inbox' ? ' active' : ''}"${n + ns ? '' : ' disabled'}>
+		<span class="doc-title">${n + ns ? `${waitingText} waiting for you` : 'Nothing waiting for you'}</span>
+		<span class="doc-meta"><span>${n + ns ? 'Claude sessions suggested a procedure, or found something while using one: approve, reject or defer it' : 'Sessions suggest procedures with pb proc put, and findings with pb proc note'}</span></span></button>`);
 	inbox.addEventListener('click', () => {
 		procState.view = 'inbox';
 		procState.id = null;
@@ -124,7 +128,7 @@ function drawProcedureList() {
 	for (const p of items) {
 		const node = el(`<button type="button" class="doc-item${p.id === procState.id && procState.view !== 'inbox' ? ' active' : ''}">
 			<span class="doc-title">${p.pinned ? '&#9733; ' : ''}${esc(p.title)}</span>
-			<span class="doc-meta"><code>${esc(p.id)}</code>${p.scope !== 'global' ? `<span class="tag claim">${esc(p.scope)}</span>` : ''}${procStatusTag(p)}${p.notes ? `<span class="tag needed">${p.notes} finding${p.notes === 1 ? '' : 's'}</span>` : ''}</span>
+			<span class="doc-meta"><code>${esc(p.id)}</code>${p.scope !== 'global' ? `<span class="tag claim">${esc(p.scope)}</span>` : ''}${p.review && p.review !== 'approved' ? `<span class="tag needed">${esc(p.review)}</span>` : ''}${procStatusTag(p)}${p.notes ? `<span class="tag needed">${p.notes} finding${p.notes === 1 ? '' : 's'}</span>` : ''}</span>
 		</button>`);
 		node.addEventListener('click', () => openProcedure(p.id).catch((e) => alert(e.message)));
 		nodes.push(node);
@@ -172,6 +176,9 @@ function drawProcedurePane() {
 				<button type="button" data-act="delete">Delete</button>
 			</div>
 		</div>
+		${r.review && r.review !== 'approved' ? `<div class="doc-banner proc-sugg" data-procedure="${esc(r.id)}"><strong>${r.review === 'deferred' ? 'Suggested by a session; you deferred it' : r.review === 'rejected' ? 'Suggested by a session; you rejected it' : 'Suggested by a session, waiting for you'}</strong>
+			<div class="hint">Sessions can use it meanwhile, marked as a suggestion. Approve makes it a normal procedure; Reject hides it and keeps it so it is not suggested again; Defer moves it out of the waiting list for now.</div>
+			<div class="proc-note-actions"><button type="button" class="primary" data-act="approve">Approve</button>${r.review !== 'rejected' ? '<button type="button" data-act="reject-proc">Reject</button>' : ''}${r.review !== 'deferred' ? '<button type="button" data-act="defer-proc">Defer</button>' : ''}</div></div>` : ''}
 		${notes.length ? `<div class="doc-banner"><strong>${notes.length} finding${notes.length === 1 ? '' : 's'} waiting for you</strong>${notes.map(noteHtml).join('')}</div>` : ''}
 		<div class="doc-body format-markdown"><div class="doc-md">${PROC_SECTIONS.map(section).join('')}${checks}${PROC_AFTER.map(section).join('')}${files}</div></div>
 		${done.length ? `<details class="proc-done"><summary>${done.length} earlier finding${done.length === 1 ? '' : 's'}</summary>${done.map((n) => `<div class="hint">${esc(n.at.slice(0, 10))} ${esc(n.by)}: ${esc(n.text)} (${esc(n.status)})</div>`).join('')}</details>` : ''}
@@ -186,6 +193,7 @@ function procNoteHtml(n) {
 		<div class="proc-note-actions"><label>Add it to <select data-fold>${PROC_FOLD.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
 			<button type="button" class="primary" data-act="fold">Fold in</button>
 			<button type="button" data-act="reject">Reject</button>
+			<button type="button" data-act="defer">Defer</button>
 			<button type="button" data-act="open">Open the procedure</button></div>
 	</div>`;
 }
@@ -193,8 +201,15 @@ function procNoteHtml(n) {
 function drawProcedureInbox(pane) {
 	pane.onclick = (e) => procClick(e).catch((err) => alert(err.message));
 	const notes = procState.notes;
-	pane.replaceChildren(el(`<div class="proc-detail"><div class="doc-head"><div class="doc-head-text"><h2>Findings waiting for you</h2>
-		<div class="hint">A Claude session found a trap or a change while using a procedure and sent it with <code>pb proc note</code>. Nothing changes a procedure until you say so: Fold in adds it as a dated line to the section you pick; Reject keeps the procedure as it is. To word it yourself, open the procedure and edit it, then reject the finding.</div></div></div>
+	const sugg = procState.suggested || [];
+	const suggHtml = sugg.map((p) => `<div class="proc-note proc-sugg" data-procedure="${esc(p.id)}">
+		<div class="doc-meta"><span>${esc((p.updated || '').slice(0, 10))}</span><span>${esc(byWhom(p.updatedBy))}</span><code>${esc(p.id)}</code><span class="tag needed">suggested procedure</span></div>
+		<div class="proc-note-text"><strong>${esc(p.title)}</strong>${p.useWhen ? `: use when ${esc(p.useWhen)}` : ''}</div>
+		<div class="proc-note-actions"><button type="button" class="primary" data-act="approve">Approve</button><button type="button" data-act="reject-proc">Reject</button><button type="button" data-act="defer-proc">Defer</button><button type="button" data-act="open">Read it first</button></div>
+	</div>`).join('');
+	pane.replaceChildren(el(`<div class="proc-detail">${sugg.length ? `<div class="doc-head"><div class="doc-head-text"><h2>Suggested procedures</h2>
+		<div class="hint">A Claude session wrote a new procedure with <code>pb proc put</code>. Sessions can use it meanwhile, marked as a suggestion. Approve makes it a normal procedure; Reject hides it (kept, so it is not suggested again); Defer takes it off this list for now.</div></div></div>${suggHtml}` : ''}<div class="doc-head"><div class="doc-head-text"><h2>Findings waiting for you</h2>
+		<div class="hint">A Claude session found a trap or a change while using a procedure and sent it with <code>pb proc note</code>. Nothing changes a procedure until you say so: Fold in adds it as a dated line to the section you pick; Reject keeps the procedure as it is; Defer puts it aside (it stays under the procedure's earlier findings). To word it yourself, open the procedure and edit it, then reject the finding.</div></div></div>
 		${notes.length ? notes.map(procNoteHtml).join('') : '<div class="none">Nothing is waiting.</div>'}</div>`));
 }
 
@@ -223,6 +238,23 @@ async function procClick(e) {
 	if (!act) {
 		return;
 	}
+	const sugg = act.closest('.proc-sugg');
+	if (sugg) {
+		const id = sugg.dataset.procedure;
+		if (act.dataset.act === 'open') {
+			return openProcedure(id);
+		}
+		const decision = { approve: 'approved', 'reject-proc': 'rejected', 'defer-proc': 'deferred' }[act.dataset.act];
+		if (decision) {
+			const item = procState.list.find((p) => p.id === id) || procState.rec;
+			await api('POST', procPath(item, `/${encodeURIComponent(id)}/review`), { decision });
+			await refreshProcedures();
+			if (procState.view === 'detail') {
+				await openProcedure(procState.id, true);
+			}
+			return;
+		}
+	}
 	const note = act.closest('.proc-note');
 	if (note) {
 		const id = note.dataset.procedure;
@@ -230,7 +262,7 @@ async function procClick(e) {
 		if (act.dataset.act === 'open') {
 			return openProcedure(id);
 		}
-		const body = act.dataset.act === 'fold' ? { status: 'folded', foldInto: $('[data-fold]', note).value } : { status: 'rejected' };
+		const body = act.dataset.act === 'fold' ? { status: 'folded', foldInto: $('[data-fold]', note).value } : { status: act.dataset.act === 'defer' ? 'deferred' : 'rejected' };
 		await api('PATCH', procPath(item, `/${encodeURIComponent(id)}/notes/${encodeURIComponent(note.dataset.note)}`), body);
 		await refreshProcedures();
 		if (procState.view === 'detail') {

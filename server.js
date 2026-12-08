@@ -28,7 +28,7 @@ const { createResearch } = require('./lib/research');
 const { createLocks } = require('./lib/locks');
 const { createProcedures } = require('./lib/procedures');
 
-const VERSION = '1.17.0';
+const VERSION = '1.18.0';
 const ROOT = __dirname;
 const PORT = Number(process.env.PB_PORT || 4780);
 const HOST = process.env.PB_HOST || '0.0.0.0';
@@ -1730,7 +1730,7 @@ async function proceduresRoute(req, res, url, method, actor, who, pslug, pid, su
 	const by = String(req.headers['x-pb-session'] || '').slice(0, 60) || actor;
 	if (!pid) {
 		if (method === 'GET') {
-			return send(res, 200, procs.list(pslug, { tag: q.get('tag'), match: q.get('match') }));
+			return send(res, 200, procs.list(pslug, { tag: q.get('tag'), match: q.get('match'), review: q.get('review') }));
 		}
 		if (method === 'POST') {
 			return send(res, 201, procs.upsert(pslug, await readBody(req), actor, { update: false, by }));
@@ -1766,6 +1766,10 @@ async function proceduresRoute(req, res, url, method, actor, who, pslug, pid, su
 	}
 	if (pid && sub === 'history' && method === 'GET') {
 		return send(res, 200, procs.history(pslug, pid));
+	}
+	if (pid && sub === 'review' && method === 'POST') {
+		userOnly(actor);
+		return send(res, 200, procs.review(pslug, pid, await readBody(req), actor));
 	}
 	if (pid && sub === 'verify' && method === 'POST') {
 		return send(res, 200, procs.verify(pslug, pid, await readBody(req), actor, by));
