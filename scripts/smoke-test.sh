@@ -143,6 +143,14 @@ same "delete refused without the slug" 400 "$(code -X DELETE "$BASE/api/projects
 same "own project cannot go" 400 "$(code -X DELETE "$BASE/api/projects/project-boards" -H "$J" -H 'X-PB-Actor: user' -d '{"confirm":"project-boards"}')"
 same "delete" 200 "$(code -X DELETE "$BASE/api/projects/gone" -H "$J" -H 'X-PB-Actor: user' -d '{"confirm":"gone"}')"
 same "gone" 404 "$(code "$BASE/api/projects/gone")"
+# The page asks GET /api/projects every 45 s for the counts: an unchanged answer is a 304, a change moves the numbers.
+TAG=$(curl -s -D - -o /dev/null "$BASE/api/projects" | tr -d '\r' | sed -n 's/^[Ee][Tt]ag: //p')
+check "the project list has an ETag" test -n "$TAG"
+same "unchanged list is a 304" 304 "$(code -H "If-None-Match: $TAG" "$BASE/api/projects")"
+WAITING=$(curl -fsS "$BASE/api/projects" | node -e "console.log(JSON.parse(require('fs').readFileSync(0)).find((p) => p.slug === 'demo').counts.waiting)")
+check "a new hand-off" "$PB" ask --id counts-1 --title "Counts" --question "ok?" --kind text
+same "a new hand-off is not a 304" 200 "$(code -H "If-None-Match: $TAG" "$BASE/api/projects")"
+same "and moves the waiting count" "$((WAITING + 1))" "$(curl -fsS "$BASE/api/projects" | node -e "console.log(JSON.parse(require('fs').readFileSync(0)).find((p) => p.slug === 'demo').counts.waiting)")"
 check "its folder is gone" sh -c "[ ! -e \"$WORK/data/projects/gone\" ]"
 same "updates need a signed-in browser" 401 "$(code "$BASE/api/update" -H 'X-PB-Actor: user')"
 same "and so does installing one" 401 "$(code -X POST "$BASE/api/update" -H "$J" -H 'X-PB-Actor: user' -d '{"version":"9.9.9"}')"
