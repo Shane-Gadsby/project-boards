@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.20.0 (2026-12-08)
+
+An Outcomes section for research (task 73), so finished research has somewhere to put its full outcomes.
+
+- **Research tab:** each entry has an Outcomes section above its findings, with Add outcomes / Edit outcomes, and the
+  edit form has an Outcomes field. The list marks each entry finished (it has outcomes) or in progress.
+- **`pb research outcomes <id> <file|->`** sets the outcomes (`--clear` takes them off). In `pb research put`, a
+  `# Outcomes` line splits the file: findings above, outcomes below. `pb research <id>` prints the outcomes first.
+- Outcomes are kept in the version history and found by search. Writing them is a new version, not a re-check.
+
 ## 1.19.0 (2026-12-08)
 
 A layout overhaul of the board page (task 71). Spacing, padding, margins and type sizes now follow one system, and

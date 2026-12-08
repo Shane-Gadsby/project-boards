@@ -28,7 +28,7 @@ const { createResearch } = require('./lib/research');
 const { createLocks } = require('./lib/locks');
 const { createProcedures } = require('./lib/procedures');
 
-const VERSION = '1.19.0';
+const VERSION = '1.20.0';
 const ROOT = __dirname;
 const PORT = Number(process.env.PB_PORT || 4780);
 const HOST = process.env.PB_HOST || '0.0.0.0';

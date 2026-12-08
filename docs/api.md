@@ -278,10 +278,10 @@ Both are global (no project in the path). Reads of research carry `ageDays`, `ch
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| GET | `/api/research` | `?tag=<t>&q=<words>` | `{settings: {warnDays, staleDays}, entries: [...]}`, no findings |
-| POST, PUT | `/api/research` | `{markdown}` (the file `pb research put` reads: a `---` header with title, question, sources, tags, projects, produced-by, id; then the findings) or `{title, question, findings, sources, tags, projects, producedBy, note, id}` | 201 or 200 `{created, entry}`. With an `id`, or the same title as an entry, it adds a version; `ifVersion` guards a race |
+| GET | `/api/research` | `?tag=<t>&q=<words>` | `{settings: {warnDays, staleDays}, entries: [...]}`, no findings or outcomes; each has `finished` |
+| POST, PUT | `/api/research` | `{markdown}` (the file `pb research put` reads: a `---` header with title, question, sources, tags, projects, produced-by, id; then the findings, and after a `# Outcomes` line the outcomes) or `{title, question, findings, outcomes, sources, tags, projects, producedBy, note, id}` | 201 or 200 `{created, entry}`. With an `id`, or the same title as an entry, it adds a version; `ifVersion` guards a race |
 | GET | `/api/research/{id}` | `?version=n` | the entry in full, with `versions: [{version, at, by, note}]` |
-| PUT | `/api/research/{id}` | the fields to change; `checked: false` keeps `lastChecked` (a page edit) | `{created: false, entry}` |
+| PUT | `/api/research/{id}` | the fields to change; `checked: false` keeps `lastChecked` (a page edit). `{outcomes}` alone sets the full outcomes of finished research (`""` clears them; `outcomesBy` says who wrote them) | `{created: false, entry}`; `finished` is true once it has outcomes, with `outcomesAt` and `outcomesBy` |
 | POST | `/api/research/{id}/checked` | `{note}` | the entry, `lastChecked` now |
 | DELETE | `/api/research/{id}` | | the signed-in user only |
 | GET, PUT | `/api/research/settings` | `{warnDays, staleDays}` (PUT: the signed-in user only) | the limits |

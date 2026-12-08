@@ -12,7 +12,7 @@ const crypto = require('crypto');
 const { execFileSync, spawn, spawnSync } = require('child_process');
 
 // Bump on every change: the server reads this line to publish the version (GET /api/pb), and pb upgrade compares it.
-const VERSION = '1.19.0';
+const VERSION = '1.20.0';
 
 // Where pb self-update looks: the latest published release, which has pb and pb.sha256 attached. Drafts and pre-releases
 // are not offered.
@@ -280,7 +280,13 @@ paths the board stores (pb add --file) are relative to the marker's folder.
                                       produced-by: research assistant (optional; default: this session)
                                       id: 12   (optional: a new version of that entry; else same title = new version)
                                       ---
+                                      (the findings in full)
+                                      # Outcomes
+                                      (optional: once finished, the full outcomes: what was decided, what worked, what next)
                                     Only the title is needed (a first "# Heading" stands in). A new version counts as checked.
+                                    Left out, "# Outcomes" keeps the outcomes the entry already has.
+  pb research outcomes <id> <file|-> [--note <why>] | --clear   set the full outcomes of finished research (markdown).
+                                    An entry with outcomes reads as finished, one without as in progress
   pb research checked <id> [--note "what you verified"]   record that you re-verified the findings
   pb update <task> --research <id>  note in the task's log which research it relied on (with its date)
   pb rules                          the user's global rules (all projects): read and follow them every session
@@ -1260,7 +1266,7 @@ function daysText(n) {
 
 function researchLine(e) {
 	const mark = e.level === 'stale' ? 'STALE' : e.level === 'old' ? 'OLD' : '';
-	return `${pad(e.id, 5)} ${pad(`${e.ageDays} d old`, 10)} ${pad(`checked ${e.checkedDays} d ago`, 18)} ${pad(mark, 6)} ${e.title}${(e.tags || []).length ? `  [${e.tags.join(', ')}]` : ''}`;
+	return `${pad(e.id, 5)} ${pad(`${e.ageDays} d old`, 10)} ${pad(`checked ${e.checkedDays} d ago`, 18)} ${pad(mark, 6)} ${pad(e.finished ? 'finished' : 'open', 9)}${e.title}${(e.tags || []).length ? `  [${e.tags.join(', ')}]` : ''}`;
 }
 
 function printResearch(e) {
@@ -1279,7 +1285,12 @@ function printResearch(e) {
 	for (const c of (e.checks || []).slice(-3)) {
 		console.log(`Checked ${dayOf(c.at)} by ${c.by || '?'}${c.note ? `: ${c.note}` : ''}`);
 	}
-	console.log(`\n${String(e.findings || '').replace(/\s+$/, '')}\n`);
+	if (e.finished) {
+		console.log(`\nOUTCOMES${e.outcomesAt ? ` (written ${dayOf(e.outcomesAt)}${e.outcomesBy ? ` by ${e.outcomesBy}` : ''})` : ''}:\n${String(e.outcomes).replace(/\s+$/, '')}`);
+	} else {
+		console.log(`\nOutcomes: none yet (in progress). When it is finished: pb research outcomes ${e.id} <file|->`);
+	}
+	console.log(`\nFINDINGS:\n${String(e.findings || '').replace(/\s+$/, '')}\n`);
 	console.log(`Reminder: researched ${daysText(e.ageDays)}, last checked ${daysText(e.checkedDays)}. When you have checked it still holds: pb research checked ${e.id} --note "what you verified"`);
 }
 
@@ -1308,6 +1319,21 @@ async function researchCommand(o) {
 		const r = await api('POST', '/api/research', body);
 		console.log(r.created ? `research ${r.entry.id} added: ${r.entry.title}` : `research ${r.entry.id} ("${r.entry.title}") is now at version ${r.entry.version}`);
 		console.log(`pb research ${r.entry.id} prints it; it counts as checked today`);
+		return;
+	}
+	if (a === 'outcomes') {
+		// The full outcomes of finished research, on their own: a new version, but not a re-check of the findings.
+		const src = o._[2];
+		if (!b || (!src && o.clear !== true)) {
+			die('pb research outcomes <id> <file|-> [--note <what changed>] | pb research outcomes <id> --clear');
+		}
+		const outcomes = o.clear === true ? '' : src === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(src, 'utf8');
+		const body = { outcomes, checked: false, note: typeof o.note === 'string' ? o.note : o.clear === true ? 'outcomes cleared' : 'outcomes' };
+		if (typeof o.by === 'string') {
+			body.producedBy = o.by;
+		}
+		const r = await api('PUT', `/api/research/${enc(b)}`, body);
+		console.log(`research ${r.entry.id} ("${r.entry.title}") ${r.entry.finished ? 'has its outcomes: it reads as finished' : 'has no outcomes: it reads as in progress'} (version ${r.entry.version})`);
 		return;
 	}
 	if (a === 'checked') {
