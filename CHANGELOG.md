@@ -6,7 +6,7 @@ Shared test procedures, shared research, locks across projects, and boards that 
 which was not released.
 
 - **Test procedures** (tasks 61-63, 65, 66): a global catalogue with per-project overrides and `extends`, seeded
-  with 24 procedures. They cover hidden displays, black frames, the GPU under Xvfb, silent audio, H.264 video,
+  with 23 procedures. They cover hidden displays, black frames, the GPU under Xvfb, silent audio, H.264 video,
   Godot, Blender, browsers, cleanup and more.
   - `pb procs`, `pb proc <id> [--brief]`, `pb proc suggest`.
   - `pb proc check` runs the procedure's checks on this machine.
