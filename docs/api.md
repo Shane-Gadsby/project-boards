@@ -226,6 +226,26 @@ project takes no reports (409).
 Only the SHA-256 of a key is stored, so a lost key is rotated, never recovered. Keys are made and rotated by a
 signed-in browser or an app token (`pb key new`), never by an ingest key.
 
+## Research and locks
+
+Both are global (no project in the path). Reads of research carry `ageDays`, `checkedDays`, `level` (`fresh`, `old`,
+`stale`) and a `warning`, which gets stronger with age: findings can go stale.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/api/research` | `?tag=<t>&q=<words>` | `{settings: {warnDays, staleDays}, entries: [...]}`, no findings |
+| POST, PUT | `/api/research` | `{markdown}` (the file `pb research put` reads: a `---` header with title, question, sources, tags, projects, produced-by, id; then the findings) or `{title, question, findings, sources, tags, projects, producedBy, note, id}` | 201 or 200 `{created, entry}`. With an `id`, or the same title as an entry, it adds a version; `ifVersion` guards a race |
+| GET | `/api/research/{id}` | `?version=n` | the entry in full, with `versions: [{version, at, by, note}]` |
+| PUT | `/api/research/{id}` | the fields to change; `checked: false` keeps `lastChecked` (a page edit) | `{created: false, entry}` |
+| POST | `/api/research/{id}/checked` | `{note}` | the entry, `lastChecked` now |
+| DELETE | `/api/research/{id}` | | the signed-in user only |
+| GET, PUT | `/api/research/settings` | `{warnDays, staleDays}` (PUT: the signed-in user only) | the limits |
+| GET | `/api/locks` | | `{locks: [{name, what, session, since, ttlMin, expires}]}` |
+| POST | `/api/locks/{name}` | `{what, ttlMin}` | the lock, 201. 409 while another session holds it; needs the `X-PB-Session` header |
+| DELETE | `/api/locks/{name}` | `?force=1` | `{released}`. 409 for a session that is not the holder, unless forced or the user |
+
+Page events: `{type: "research", action: "put|checked|delete|settings", id}` and `{type: "locks", record: [...]}` are sent on every project's stream.
+
 ## Media
 
 | Method | Path | Body | Returns |
@@ -238,7 +258,7 @@ signed-in browser or an app token (`pb key new`), never by an ingest key.
 `GET {p}/events` is a Server-Sent Events stream for the page: first `{type: "hello", seq}`, then one event per change:
 
 ```json
-{"seq": 42, "at": "...", "type": "task|handoff|doc|report|key|project|rules|watchers", "action": "create|update|delete|answer|ack", "actor": "user|claude|import", "id": "...", "record": {...}}
+{"seq": 42, "at": "...", "type": "task|handoff|doc|report|key|project|rules|watchers|research|locks", "action": "create|update|delete|answer|ack", "actor": "user|claude|import", "id": "...", "record": {...}}
 ```
 
 A `watchers` event (`{type: "watchers", record: <neededBy map>}`) is sent when a project starts or stops waiting on

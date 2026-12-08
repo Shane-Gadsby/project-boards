@@ -94,6 +94,46 @@ check "a webhook url is kept" "$PB" set --webhook http://127.0.0.1:9/hook
 check "only http(s) webhooks" sh -c "! $PB set --webhook file:///etc/passwd"
 check "webhooks can be cleared" "$PB" set --no-webhook
 
+# Global locks (every project shares them) and global research (full findings with an age and a standing warning).
+check "take a lock" "$PB" lock gpu --ttl 30m "bench" --session smoke-a
+check "locks lists the holder" sh -c "$PB locks | grep -q 'smoke-a.*bench'"
+check "another session cannot take it" sh -c "! $PB lock gpu --session smoke-b"
+check "waiting gives up at the timeout" sh -c "! $PB lock gpu --wait --timeout 2s --session smoke-b"
+check "another session cannot unlock it" sh -c "! $PB unlock gpu --session smoke-b"
+check "pb start shows the lock" sh -c "$PB start | grep -q 'Locks held.*gpu'"
+check "queue for it" sh -c "(sleep 1; $PB unlock gpu --session smoke-a) & PB_LOCK_POLL_SEC=1 $PB lock gpu --wait --timeout 1m 'next' --session smoke-b"
+check "the waiter holds it now" sh -c "$PB locks | grep -q 'smoke-b.*next'"
+check "force lets go" "$PB" unlock gpu --force
+check "no locks left" sh -c "$PB locks | grep -q 'no locks held'"
+cat >"$WORK/r1.md" <<'MD'
+---
+title: Smoke research
+question: does it keep the whole thing?
+sources:
+  - https://example.org/a
+tags: gpu, smoke
+---
+The findings, in full: alpha beta gamma.
+MD
+check "research put" "$PB" research put "$WORK/r1.md" --session smoke-a
+check "research lists it with age and tags" sh -c "$PB research | grep -q 'Smoke research.*gpu, smoke'"
+check "research shows it in full with the warning" sh -c "$PB research 1 | grep -q 'alpha beta gamma' && $PB research 1 | grep -q 'WARNING: Findings can go stale'"
+check "same title is a new version" sh -c "$PB research put $WORK/r1.md | grep -q 'version 2'"
+check "research checked" "$PB" research checked 1 --note "reran it"
+check "research --grep" sh -c "$PB research --grep gamma | grep -q 'Smoke research' && ! $PB research --grep nonesuch | grep -q 'Smoke research'"
+check "search finds research" sh -c "$PB search gamma | grep -q 'research 1'"
+check "a task cites research" "$PB" update 1 --research 1 --note "built from it"
+check "the log says which research" sh -c "$PB task 1 | grep -q 'used research 1 (dated'"
+check "pb start counts research" sh -c "$PB start | grep -q '1 research entries: pb research'"
+check "limits are set by the user" curl -fsS -X PUT -H 'Content-Type: application/json' -H 'X-PB-Actor: user' -d '{"warnDays":0,"staleDays":0}' "$BASE/api/research/settings"
+check "a past-limit entry warns hard" sh -c "$PB research 1 | grep -q 'STALE WARNING'"
+check "claude cannot change the limits" sh -c "! curl -fsS -X PUT -H 'Content-Type: application/json' -d '{\"warnDays\":1}' $BASE/api/research/settings"
+check "claude cannot delete" sh -c "! curl -fsS -X DELETE $BASE/api/research/1"
+check "the user deletes" curl -fsS -X DELETE -H 'X-PB-Actor: user' "$BASE/api/research/1"
+check "gone" sh -c "$PB research | grep -q '(0 research entries'"
+check "limits back" curl -fsS -X PUT -H 'Content-Type: application/json' -H 'X-PB-Actor: user' -d '{"warnDays":30,"staleDays":90}' "$BASE/api/research/settings"
+check "the onboarding names research and locks" sh -c "curl -fsS $BASE/onboard/demo | grep -q 'pb research' && curl -fsS $BASE/onboard/demo | grep -q 'pb lock gpu'"
+
 # A newer pb, released with its server line empty like the real one.
 NEW=9.9.9
 mkdir -p "$WORK/rel"

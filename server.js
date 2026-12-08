@@ -23,6 +23,8 @@ const { createAutomations, cleanSession } = require('./lib/automations');
 const { whatsNewText } = require('./lib/whatsnew');
 const { deriveStatus, resolutionOf, firstWord, STATUSES } = require('./lib/status');
 const { searchBoard, staleBoard } = require('./lib/search');
+const { createResearch } = require('./lib/research');
+const { createLocks } = require('./lib/locks');
 
 const VERSION = '1.17.0';
 const ROOT = __dirname;
@@ -386,6 +388,18 @@ let globalRules = loadRules();
 function rulesMarkdown() {
 	return globalRules.rules.map((r, i) => `${i + 1}. ${r.text}`).join('\n');
 }
+
+// Research outcomes and named locks, both global (lib/research.js, lib/locks.js). The pages hear about a change on
+// whichever project they have open.
+function broadcastAll(ev) {
+	for (const p of projects.values()) {
+		broadcast(p.meta.slug, ev);
+	}
+}
+
+const research = createResearch({ dataDir: DATA, writeJson, readJson, httpError, now, idRe: ID_RE, onChange: (action, id) => broadcastAll({ type: 'research', action, id }) });
+const locks = createLocks({ dataDir: DATA, readJson, writeJson, httpError, now, lease: automations.lease, ttlDefaultMin: automations.CFG.lockTtlMin, onChange: (list) => broadcastAll({ type: 'locks', record: list }) });
+automations.onSweep(locks.sweep);
 
 // ---------------------------------------------------------------------------------------------------------------
 // Live updates: SSE for the page, long-poll waiters for Claude sessions.
@@ -1942,6 +1956,7 @@ async function route(req, res) {
 	scopeGate(who, method, parts);
 	// Which session is calling (pb sends it): it holds leases, and any call from it renews them.
 	const session = cleanSession(req.headers['x-pb-session']);
+	locks.touch(session);
 
 	if (parts[0] === 'api') {
 		const [, a, slug, b, id, c, d] = parts;
@@ -2002,6 +2017,11 @@ async function route(req, res) {
 				throw httpError(404, 'bin/pb is missing on the server');
 			}
 			return send(res, 200, { version: cli.version, sha256: cli.sha256, size: cli.size, url: `${baseUrl(req)}/pb`, install: `curl -fsSL ${baseUrl(req)}/install | sh`, installWindows: `irm ${baseUrl(req)}/install.ps1 | iex` });
+		}
+		if (a === 'research' || a === 'locks') {
+			const body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readBody(req, { limit: 2 * 1024 * 1024 }) : {};
+			const r = (a === 'research' ? research : locks).route(method, parts.slice(2), url.searchParams, body, { actor, session, userOnly });
+			return send(res, r.status || 200, r.data);
 		}
 		if (a === 'rules' && !slug) {
 			if (method === 'GET') {
@@ -2175,7 +2195,7 @@ async function route(req, res) {
 				}
 			}
 			if (b === 'search' && method === 'GET') {
-				return send(res, 200, searchBoard(proj, url.searchParams.get('q'), { limit: url.searchParams.get('limit'), handoffState }));
+				return send(res, 200, searchBoard(proj, url.searchParams.get('q'), { limit: url.searchParams.get('limit'), handoffState, research: research.all() }));
 			}
 			if (b === 'stale' && method === 'GET') {
 				return send(res, 200, staleBoard(proj, url.searchParams.get('days') ?? 7, { handoffState }));

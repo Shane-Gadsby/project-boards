@@ -24,7 +24,9 @@ A session working on a registered project:
    running `pb inbox`.
 6. **Never runs more sub-agents at once than the project's `maxSubagents`** (`pb settings` / `pb agents`), read fresh
    before each spawn. 0 means no sub-agents.
-7. **Marks shared resources busy** while using them (`pb busy <lane|all> "..."`, `--clear` after).
+7. **Marks shared resources busy** while using them (`pb busy <lane|all> "..."`, `--clear` after); the GPU, which every
+   project shares, is a named lock (`pb lock gpu "bench"`, `pb unlock gpu`).
+   **Checks `pb research --grep "<words>"` before researching something itself**, and adds what it finds (`pb research put <file>`).
 8. **Has saved the memory note** from `/onboard/<slug>` in the project's auto-memory, so every later session does all of
    the above.
 
@@ -91,6 +93,9 @@ baseline live). The server comes from `PB_URL`, else `.project-boards.json` (`pb
 | `pb set [--max-subagents N] [--banner <t>] [--lanes "a,b"] [--name <n>] [--path <dir>] [--description <t>]` | Changes settings. `--banner` with no text clears it. |
 | `pb rules` | The global rules. |
 | `pb busy <lane\|all> <text>` / `pb busy <lane\|all> --clear` | Shows or clears the "Claude is using this" strip. `all` shows on the shared list. |
+| `pb lock <name> [--ttl 30m] ["what for"] [--wait [--timeout 30m]]`, `pb unlock <name> [--force]`, `pb locks` | Named locks shared by every project. Refused while another session holds one; `--wait` queues for it. Held by the session, renewed by its calls, run out after the time limit (default 60 min). The page shows held locks in its header. |
+| `pb research [--tag t] [--grep text]`, `pb research <id> [--version n] [--history]` | Research already done, for every project: title, age, tags / one entry in full with its age and warning (OLD past 30 days since last checked, STALE past 90). |
+| `pb research put <file>`, `pb research checked <id> [--note]` | Add an entry or a new version (markdown with a `---` header: title, question, sources, tags, projects, produced-by, id) / record that the findings were re-verified. `pb update <task> --research <id>` logs which entry a task relied on. |
 | `pb agents` | The sub-agent limit, tasks being worked on, and their non-lead owners. |
 
 ### Tasks

@@ -146,11 +146,34 @@ contains the current directory.
                                     webhooks: the server POSTs {project, type, action, id, at} to each URL when anything on
                                     the project changes (http/https only; fire-and-forget, never slows a write).
                                     --webhook adds one, --rm-webhook takes one off, --no-webhook clears the list
+  pb research [--tag t] [--grep text]   research already done, for every project: title, age, tags. Check here before
+                                    researching something yourself; nothing relevant, research it as usual
+  pb research <id> [--version n] [--history] [--json]   one entry in full, with its age and a warning (findings go stale:
+                                    OLD past 30 days since last checked, STALE past 90; check them before you rely on them)
+  pb research put <file|-> [--id <n>] [--tag t]... [--by <who>] [--note <why>]   add an entry, or a new version of one. The
+                                    file is markdown, with a header between --- lines, then the findings in full:
+                                      ---
+                                      title: Which GPU API for the bench
+                                      question: what was asked
+                                      sources: https://a.example, https://b.example   (or "- url" lines under "sources:")
+                                      tags: gpu, webgpu
+                                      projects: godotwebgpu, barro    (optional: who it was done for)
+                                      produced-by: research assistant (optional; default: this session)
+                                      id: 12   (optional: a new version of that entry; else same title = new version)
+                                      ---
+                                    Only the title is needed (a first "# Heading" stands in). A new version counts as checked.
+  pb research checked <id> [--note "what you verified"]   record that you re-verified the findings
+  pb update <task> --research <id>  note in the task's log which research it relied on (with its date)
   pb rules                          the user's global rules (all projects): read and follow them every session
   pb busy <lane|all> <text> [--ttl 30m]   show "Claude is using this - leave it alone" on a lane, naming this session;
                                     it is a lease that runs out (default 2 h; --ttl takes 90s, 30m, 2h, 1d) and any pb call
                                     from this session renews it, so a crashed session cannot leave a lane busy for good
                                     pb busy <lane> --clear
+  pb lock <name> [--ttl 30m] ["what for"] [--wait [--timeout 30m]]   a named lock shared by every project (the GPU, say):
+                                    refused while another session holds it; --wait queues for it. It names this session, runs
+                                    out (default 60 min) and is renewed by any pb call from this session
+  pb unlock <name> [--force]        let go (--force: take it off a session that is gone)
+  pb locks                          who holds which lock now
   pb agents                         maxSubagents, the slots taken and how many tasks are being worked on now
   pb slot [take [<label>] [--ttl 2h] | release [<id>]]   sub-agent slots: take is refused at maxSubagents, release frees
                                     this session's slots (or one id); they run out like a busy lane. Without a verb: list them
@@ -186,7 +209,7 @@ contains the current directory.
   pb stale [--days N] [--json]      active/waiting tasks not touched for N days (default 7) and hand-offs still unanswered that
                                     long, oldest first: the ones to close or chase
   pb link <a> <b> [--rel blocks|relates] [--remove]   a blocks b (or relates to it); pb task shows both sides
-  pb search <text> [--limit N] [--json]   tasks (body and log too), hand-offs and docs matching every word, with short matches
+  pb search <text> [--limit N] [--json]   tasks (body and log too), hand-offs, docs and research matching every word, with short matches
   pb import-md <dir> [--dry-run]    upsert every <id>-<slug>.md task file (State:/Owner:/Claimed:/Branch:/Results:/Needs:)
   pb sync-md <dir> [--check] [--prefer board|file]
                                     keep the task files and the board in step both ways: State:/Owner:/Claimed:/Needs:/Branch:/
@@ -298,7 +321,7 @@ Depending on other projects (no registration needed; see ${BASE}/deps):
 // Flags that never take a value, so "pb deps --strict engine/83" keeps the ref.
 // How many of a task's newest log entries `pb task` shows when the task has a summary.
 const TASK_LOG_TAIL = 10;
-const BOOLEAN_FLAGS = new Set(['all', 'all-pending', 'archived', 'check', 'clear', 'dry-run', 'force', 'fresh', 'full', 'hidden', 'hide', 'json', 'local', 'meta', 'no-browser', 'no-convert', 'no-webhook', 'quiet', 'remove', 'reopen', 'short', 'strict', 'toc', 'unseen', 'until-change', 'verbose', 'yes']);
+const BOOLEAN_FLAGS = new Set(['all', 'all-pending', 'archived', 'check', 'clear', 'dry-run', 'force', 'fresh', 'full', 'hidden', 'hide', 'json', 'local', 'meta', 'no-browser', 'no-convert', 'no-webhook', 'quiet', 'remove', 'reopen', 'short', 'strict', 'toc', 'unseen', 'until-change', 'verbose', 'wait', 'yes']);
 
 function args(argv) {
 	const out = { _: [] };
@@ -1047,7 +1070,7 @@ async function searchCommand(o) {
 		return;
 	}
 	for (const x of r.results) {
-		const where = x.type === 'task' ? `task ${x.id} [${x.status}]` : x.type === 'handoff' ? `hand-off ${x.id} [${x.state}]` : `doc ${x.id}`;
+		const where = x.type === 'task' ? `task ${x.id} [${x.status}]` : x.type === 'handoff' ? `hand-off ${x.id} [${x.state}]` : x.type === 'research' ? `research ${x.id} [${x.level === 'fresh' ? `${x.ageDays} d old` : `${x.level.toUpperCase()}, checked ${x.checkedDays} d ago`}]` : `doc ${x.id}`;
 		console.log(`${where}  ${x.title}`);
 		console.log(`    ${x.field}: ${x.match}`);
 	}
@@ -1070,6 +1093,180 @@ function ago(iso) {
 		return '';
 	}
 	return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Research (every project's finished research, with its age) and named locks (the GPU), both global
+
+function dayOf(iso) {
+	return String(iso || '').slice(0, 10);
+}
+
+function daysText(n) {
+	return n === 0 ? 'today' : n === 1 ? '1 day ago' : `${n} days ago`;
+}
+
+function researchLine(e) {
+	const mark = e.level === 'stale' ? 'STALE' : e.level === 'old' ? 'OLD' : '';
+	return `${pad(e.id, 5)} ${pad(`${e.ageDays} d old`, 10)} ${pad(`checked ${e.checkedDays} d ago`, 18)} ${pad(mark, 6)} ${e.title}${(e.tags || []).length ? `  [${e.tags.join(', ')}]` : ''}`;
+}
+
+function printResearch(e) {
+	console.log(`Research ${e.id}: ${e.title}  (version ${e.version}${e.latest && e.latest !== e.version ? ` of ${e.latest}: an older one` : ''})`);
+	console.log(e.warning);
+	if (e.question) {
+		console.log(`Question: ${e.question}`);
+	}
+	console.log(`Researched ${dayOf(e.created)} (${daysText(e.ageDays)})${e.createdBy ? ` by ${e.createdBy}` : ''}; this version ${dayOf(e.updated)}${e.producedBy ? ` by ${e.producedBy}` : ''}; last checked ${dayOf(e.lastChecked)} (${daysText(e.checkedDays)})${e.lastCheckedBy ? ` by ${e.lastCheckedBy}` : ''}`);
+	if ((e.sources || []).length) {
+		console.log(`Sources:\n${e.sources.map((s) => `  - ${s}`).join('\n')}`);
+	}
+	if ((e.tags || []).length || (e.projects || []).length) {
+		console.log(`${(e.tags || []).length ? `Tags: ${e.tags.join(', ')}` : ''}${(e.tags || []).length && (e.projects || []).length ? '   ' : ''}${(e.projects || []).length ? `Done for: ${e.projects.join(', ')}` : ''}`);
+	}
+	for (const c of (e.checks || []).slice(-3)) {
+		console.log(`Checked ${dayOf(c.at)} by ${c.by || '?'}${c.note ? `: ${c.note}` : ''}`);
+	}
+	console.log(`\n${String(e.findings || '').replace(/\s+$/, '')}\n`);
+	console.log(`Reminder: researched ${daysText(e.ageDays)}, last checked ${daysText(e.checkedDays)}. When you have checked it still holds: pb research checked ${e.id} --note "what you verified"`);
+}
+
+// pb research [--tag t] [--grep text] | <id> [--version n] [--json] | put <file> | checked <id> [--note text]
+async function researchCommand(o) {
+	const [a, b] = o._;
+	if (a === 'put') {
+		if (!b) {
+			die('pb research put <file|-> [--id <n>] [--title t] [--tag a --tag b] [--by <who>] [--note <what changed>] [--if-version n]  (the file layout: pb help)');
+		}
+		const body = { markdown: b === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(b, 'utf8') };
+		for (const [flag, key] of [['id', 'id'], ['title', 'title'], ['question', 'question'], ['by', 'producedBy'], ['note', 'note']]) {
+			if (typeof o[flag] === 'string') {
+				body[key] = o[flag];
+			}
+		}
+		if (o.tag !== undefined) {
+			body.tags = list(o.tag).map(String);
+		}
+		if (o.source !== undefined) {
+			body.sources = list(o.source).map(String);
+		}
+		if (typeof o['if-version'] === 'string') {
+			body.ifVersion = Number(o['if-version']);
+		}
+		const r = await api('POST', '/api/research', body);
+		console.log(r.created ? `research ${r.entry.id} added: ${r.entry.title}` : `research ${r.entry.id} ("${r.entry.title}") is now at version ${r.entry.version}`);
+		console.log(`pb research ${r.entry.id} prints it; it counts as checked today`);
+		return;
+	}
+	if (a === 'checked') {
+		if (!b) {
+			die('pb research checked <id> [--note "what you verified"]');
+		}
+		const e = await api('POST', `/api/research/${enc(b)}/checked`, { note: typeof o.note === 'string' ? o.note : '' });
+		console.log(`research ${e.id} marked as checked today${typeof o.note === 'string' ? ` (${o.note})` : ''}`);
+		return;
+	}
+	if (a) {
+		const e = await api('GET', `/api/research/${enc(a)}${typeof o.version === 'string' ? `?version=${enc(o.version)}` : ''}`);
+		if (o.json) {
+			console.log(JSON.stringify(e, null, 2));
+		} else {
+			printResearch(e);
+			if (o.history) {
+				console.log('Versions:');
+				e.versions.forEach((v) => console.log(`  ${v.version}  ${dayOf(v.at)}  ${v.by || ''}${v.note ? `  ${v.note}` : ''}`));
+			}
+		}
+		return;
+	}
+	const q = new URLSearchParams();
+	if (typeof o.tag === 'string') {
+		q.set('tag', o.tag);
+	}
+	if (typeof o.grep === 'string') {
+		q.set('q', o.grep);
+	}
+	const r = await api('GET', `/api/research${q.toString() ? `?${q}` : ''}`);
+	if (o.json) {
+		console.log(JSON.stringify(r, null, 2));
+		return;
+	}
+	for (const e of r.entries) {
+		console.log(researchLine(e));
+	}
+	console.log(`(${r.entries.length} research ${r.entries.length === 1 ? 'entry' : 'entries'}${q.toString() ? ' matching' : ''}. pb research <id> prints one in full. Findings can go stale: older than ${r.settings.warnDays} days is OLD, older than ${r.settings.staleDays} STALE; check before you rely on them.)`);
+}
+
+// What `pb update <task> --research <id>` adds to the log, so a poor result can be traced to old findings.
+async function researchNote(ids) {
+	const out = [];
+	for (const id of ids) {
+		const e = await api('GET', `/api/research/${enc(id)}`);
+		out.push(`used research ${e.id} (dated ${dayOf(e.updated)}${dayOf(e.lastChecked) !== dayOf(e.updated) ? `, last checked ${dayOf(e.lastChecked)}` : ''}${e.level !== 'fresh' ? `, ${e.level.toUpperCase()}` : ''}): ${e.title}`);
+	}
+	return out.join('\n');
+}
+
+function lockLine(l) {
+	return `${pad(l.name, 12)} ${pad(l.session || '?', 24)} ${pad(`${inTime(l.expires)} left`, 12)} since ${ago(l.since)}${l.what ? `  ${l.what}` : ''}`;
+}
+
+// pb lock <name> [--ttl 30m] ["what for"] [--wait [--timeout 30m]]
+async function lockCommand(o) {
+	const [name, ...what] = o._;
+	if (!name) {
+		die('pb lock <name> [--ttl 30m] ["what for"] [--wait [--timeout 30m]]   (pb locks lists them; pb unlock <name> lets go)');
+	}
+	if (!SESSION) {
+		die('a lock needs a session name to say who holds it: pass --session <name>, or set PB_SESSION (or CLAUDE_SESSION_ID)');
+	}
+	const body = { what: what.join(' ') };
+	if (typeof o.ttl === 'string') {
+		body.ttlMin = minutesOf(o.ttl);
+	}
+	const give = o.wait ? Date.now() + (typeof o.timeout === 'string' ? minutesOf(o.timeout) : 30) * 60000 : 0;
+	const pollMs = Math.max(200, Number(process.env.PB_LOCK_POLL_SEC || 5) * 1000);
+	let told = false;
+	for (;;) {
+		const r = await request('POST', `/api/locks/${enc(name)}`, body);
+		if (r.status === 401) {
+			die(`POST /api/locks/${name}: ${r.data && r.data.error ? r.data.error : 'login required'}`, 3);
+		}
+		if (r.ok) {
+			const l = r.data;
+			console.log(`lock ${name} is yours${l.what ? ` (${l.what})` : ''}: held by ${l.session}, runs out in ${inTime(l.expires)}; any pb call from this session renews it; pb unlock ${name} when done`);
+			return;
+		}
+		if (r.status !== 409 || !give) {
+			die(`lock ${name}: ${r.status} ${r.data && r.data.error ? r.data.error : r.data}`);
+		}
+		if (Date.now() >= give) {
+			die(`lock ${name}: still not free after waiting. ${r.data.error}`);
+		}
+		if (!told) {
+			console.error(`waiting for lock ${name}: ${r.data.error}`);
+			told = true;
+		}
+		await sleep(pollMs);
+	}
+}
+
+async function locksCommand(o) {
+	const r = await api('GET', '/api/locks');
+	if (o.json) {
+		console.log(JSON.stringify(r, null, 2));
+		return;
+	}
+	r.locks.forEach((l) => console.log(lockLine(l)));
+	console.log(r.locks.length ? `(${r.locks.length} held. pb lock --wait <name> queues for one; pb unlock <name> lets go, --force takes it off a session that is gone)` : '(no locks held. pb lock <name> "what for" takes one)');
+}
+
+async function unlockCommand(o) {
+	if (!o._[0]) {
+		die('pb unlock <name> [--force]');
+	}
+	const r = await api('DELETE', `/api/locks/${enc(o._[0])}${o.force ? '?force=1' : ''}`);
+	console.log(r.released ? `lock ${o._[0]} released` : `lock ${o._[0]} was not held`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1639,8 +1836,8 @@ function handoffLines(h) {
 async function startBrief(slug) {
 	const P = `/api/projects/${enc(slug)}`;
 	const get = (p) => request('GET', p).then((r) => (r.ok ? r.data : null), () => null);
-	const [me, p, rules, inbox, active, all, edited] = await Promise.all([get('/api/auth/me'), get(P), get('/api/rules'), get(`${P}/inbox`),
-		get(`${P}/tasks?status=active&full=1`), get(`${P}/tasks`), editedDocs(slug)]);
+	const [me, p, rules, inbox, active, all, edited, researchList, lockList] = await Promise.all([get('/api/auth/me'), get(P), get('/api/rules'), get(`${P}/inbox`),
+		get(`${P}/tasks?status=active&full=1`), get(`${P}/tasks`), editedDocs(slug), get('/api/research'), get('/api/locks')]);
 	if (!p) {
 		die(`no project ${slug} on ${BASE} (or this machine cannot read it: pb whoami)`);
 	}
@@ -1652,6 +1849,9 @@ async function startBrief(slug) {
 	}
 	const busy = Object.entries(p.busy || {}).map(([l, b]) => `${l} (${b.text}${b.session ? `, held by ${b.session}` : ''}, since ${ago(b.since)}${b.expires ? `, runs out in ${inTime(b.expires)}` : ''})`);
 	out.push(`Settings: sub-agents up to ${p.maxSubagents}${p.maxSubagents === 0 ? ' (work alone)' : ''}; lanes ${(p.lanes || []).map((l) => l.name).join(', ') || 'none'}; busy ${busy.join(', ') || 'nothing'}${p.banner ? `; banner: ${p.banner}` : ''}`);
+	if (lockList && lockList.locks.length) {
+		out.push(`Locks held (every project shares them): ${lockList.locks.map((l) => `${l.name} (${l.what ? `${l.what}, ` : ''}held by ${l.session}, ${inTime(l.expires)} left)`).join('; ')}`);
+	}
 	const slots = Object.entries(p.slots || {}).filter(([, s]) => !s.expires || new Date(s.expires) > Date.now());
 	if (slots.length) {
 		out.push(`Sub-agent slots taken (${slots.length} of ${p.maxSubagents}): ${slots.map(([id, s]) => `${id} ${s.session || '?'}${s.label ? ` (${s.label})` : ''}, ${inTime(s.expires)} left`).join('; ')}`);
@@ -1663,6 +1863,9 @@ async function startBrief(slug) {
 	if (rules) {
 		out.push(`Global rules (updated ${rules.updated}): follow them.`);
 		rules.rules.forEach((x, i) => out.push(`  ${i + 1}. ${x.text}`));
+	}
+	if (researchList && researchList.entries.length) {
+		out.push(`${researchList.entries.length} research entries: pb research (check here before researching something yourself; nothing relevant, research it as usual)`);
 	}
 	if (inbox && inbox.length) {
 		out.push(`Inbox (${inbox.length}): act on these first, then pb ack <id>`);
@@ -3032,6 +3235,10 @@ async function main() {
 				}
 				body.note = [body.note, commitNoteText(c)].filter(Boolean).join('\n');
 			}
+			// --research <id> says which research entry the work relied on (with its date), so a poor result traces back to it.
+			if (o.research !== undefined && o.research !== true && cmd !== 'add') {
+				body.note = [body.note, await researchNote(list(o.research).map(String))].filter(Boolean).join('\n');
+			}
 			// --tag adds and --untag removes (both repeatable), so "pb update 83 --tag demo-app" keeps the other tags.
 			if (o.tag !== undefined || o.untag !== undefined) {
 				const current = cmd === 'update' && o._[0] ? (await api('GET', `/api/projects/${enc(slug)}/tasks/${enc(o._[0])}`)).tags || [] : [];
@@ -3399,6 +3606,18 @@ async function main() {
 			printEditedDocs(await editedDocs(slug));
 			return;
 		}
+		case 'research':
+			await researchCommand(o);
+			return;
+		case 'lock':
+			await lockCommand(o);
+			return;
+		case 'locks':
+			await locksCommand(o);
+			return;
+		case 'unlock':
+			await unlockCommand(o);
+			return;
 		case 'rules': {
 			const r = await api('GET', '/api/rules');
 			console.log(`Global rules (updated ${r.updated}):`);
