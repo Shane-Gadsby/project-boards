@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.20.1 (2026-12-13)
+
+- **Hand-offs:** answering a hand-off (typing a note, then Send or a choice) no longer jumps the page down to the
+  Answered section: the page stays where you are and the next question moves up into view (task 74).
+
 ## 1.20.0 (2026-12-08)
 
 An Outcomes section for research (task 73), so finished research has somewhere to put its full outcomes.
