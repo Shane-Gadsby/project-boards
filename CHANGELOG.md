@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.21.0 (2026-12-14)
+
+- **Tell sessions now reaches idle sessions** (task 75). Until now a session heard the board only through hooks, and a
+  session sitting at its prompt runs none. `pb hook install` now also adds `pb hook watch`, a background Claude Code
+  hook (`asyncRewake`) started at SessionStart and at every Stop. It waits on the board like `pb wait`, and when the
+  user's answers are let through (Tell sessions now, a message, or a quiet minute) it wakes the session with a note
+  to run `pb inbox`. One watcher per session; it ends when the session does. Existing installs get it on the first pb
+  command after the upgrade (`pb hook repair` where pb cannot write the settings file). Idle sessions now count in
+  the page's waiting sessions.
+
 ## 1.20.1 (2026-12-13)
 
 - **Hand-offs:** answering a hand-off (typing a note, then Send or a choice) no longer jumps the page down to the

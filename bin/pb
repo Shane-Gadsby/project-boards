@@ -12,7 +12,7 @@ const crypto = require('crypto');
 const { execFileSync, spawn, spawnSync } = require('child_process');
 
 // Bump on every change: the server reads this line to publish the version (GET /api/pb), and pb upgrade compares it.
-const VERSION = '1.20.1';
+const VERSION = '1.21.0';
 
 // Where pb self-update looks: the latest published release, which has pb and pb.sha256 attached. Drafts and pre-releases
 // are not offered.
@@ -409,7 +409,9 @@ paths the board stores (pb add --file) are relative to the marker's folder.
   pb wait [--timeout <seconds>]     block until the user answers something (prints the inbox); default 600
   pb hook install [--user]          let Claude Code sessions hear about the user's answers while they work (adds
                                     SessionStart (the pb start brief), PostToolUse and Stop hooks, as a bare "pb hook" that works on any machine with pb on
-                                    its PATH, to .claude/settings.local.json; --user: ~/.claude/settings.json)
+                                    its PATH, to .claude/settings.local.json; --user: ~/.claude/settings.json), and while
+                                    they sit idle at their prompt: "pb hook watch", a background (asyncRewake) hook that
+                                    waits on the board and wakes the session when the user's answers are let through
   pb hook uninstall [--user]        take them out again (also old entries that name a pb path)
   pb hook repair                    put stale hooks right: ones naming a pb path become the bare "pb hook", and an old
                                     start-of-session script that ran the board ritual is taken out (renamed
@@ -2253,6 +2255,161 @@ async function hook() {
 	}
 }
 
+// pb hook watch: the same news for a session that sits idle at its prompt, where no hook runs. Claude Code starts it
+// as an "asyncRewake" hook (at SessionStart and at every Stop): it runs in the background and long-polls the board like
+// pb wait, and when the user's answers are let through (Tell sessions, or a quiet minute) it exits with code 2, which
+// makes Claude Code wake the session with what it wrote to stderr. That text only points at pb inbox: Claude rightly
+// distrusts instructions that arrive from a background process, so what to act on comes from pb itself. One watcher per
+// session and board (a pid file beside the hook state); it ends with its session, or after HOOK_WATCH_MAX_MS.
+const HOOK_WATCH_MAX_MS = 12 * 3600000;
+const HOOK_WATCH_POLL_S = 240; // under SESSION_SEEN_MS on the server, so an idle session stays in the page's count
+
+// The Claude Code process this hook belongs to: the nearest ancestor named claude (Linux, via /proc), else the parent.
+function hookOwnerPid() {
+	let pid = process.ppid;
+	for (let i = 0; i < 6 && pid > 1; i++) {
+		try {
+			const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+			const comm = stat.slice(stat.indexOf('(') + 1, stat.lastIndexOf(')'));
+			if (/claude/i.test(comm)) {
+				return pid;
+			}
+			pid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+		} catch {
+			break;
+		}
+	}
+	return process.ppid;
+}
+
+function pidAlive(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (e) {
+		return e.code === 'EPERM';
+	}
+}
+
+// Long-poll the board until the user's answers are let through, or timeout s. False when the board did not answer.
+async function hookWaitOnce(slug, timeout) {
+	const cred = credentials();
+	const get = (base) => fetch(`${base}/api/projects/${enc(slug)}/wait?fresh=1&timeout=${timeout}`, { headers: { ...(cred ? { Authorization: `Bearer ${cred.token}` } : {}), ...SESSION_HEADER }, signal: AbortSignal.timeout((timeout + 30) * 1000), redirect: 'manual' })
+		.then((r) => (r.ok ? r.text().then(() => true) : false));
+	let ok = await get(BASE).catch(() => false);
+	if (!ok && fallback) {
+		ok = await get(fallback).catch(() => false);
+	}
+	return ok;
+}
+
+async function hookWatch() {
+	let input = {};
+	try {
+		input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
+	} catch {
+		// run by hand: no input
+	}
+	const session = String(input.session_id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80);
+	if (!session || !BASE) {
+		return;
+	}
+	const pidFile = hookFile(session).replace(/\.json$/, '.watch');
+	try {
+		fs.mkdirSync(HOOK_DIR, { recursive: true, mode: 0o700 });
+	} catch {
+		return;
+	}
+	// One watcher per session: a pid file made with wx. One left by a watcher that died (its pid gone, or not touched for
+	// two poll rounds) is taken over.
+	const claim = () => {
+		try {
+			fs.writeFileSync(pidFile, String(process.pid), { flag: 'wx' });
+			return true;
+		} catch {
+			return false;
+		}
+	};
+	if (!claim()) {
+		let stale = true;
+		try {
+			const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+			stale = !pid || !pidAlive(pid) || Date.now() - fs.statSync(pidFile).mtimeMs > 2 * (HOOK_WATCH_POLL_S + 60) * 1000;
+		} catch {
+			// gone meanwhile
+		}
+		if (!stale) {
+			return;
+		}
+		fs.rmSync(pidFile, { force: true });
+		if (!claim()) {
+			return;
+		}
+	}
+	const release = () => {
+		try {
+			if (Number(fs.readFileSync(pidFile, 'utf8')) === process.pid) {
+				fs.rmSync(pidFile, { force: true });
+			}
+		} catch {
+			// already gone
+		}
+	};
+	process.on('SIGTERM', () => {
+		release();
+		process.exit(0);
+	});
+	const owner = hookOwnerPid();
+	const until = Date.now() + HOOK_WATCH_MAX_MS;
+	// The session can end in the middle of a long poll: check every 10 s.
+	setInterval(() => {
+		if (!pidAlive(owner)) {
+			release();
+			process.exit(0);
+		}
+	}, 10000).unref();
+	try {
+		while (Date.now() < until && pidAlive(owner)) {
+			try {
+				const t = new Date();
+				fs.utimesSync(pidFile, t, t);
+			} catch {
+				// taken away: another watcher has it now
+				return;
+			}
+			// State is read fresh each round: the PostToolUse and Stop hooks of this session write to it too.
+			const st = hookState(session);
+			st.told = st.told || {};
+			const slug = await hookProject(st);
+			if (!slug) {
+				saveHookState(session, st);
+				return;
+			}
+			const r = await hookGet(`/api/projects/${enc(slug)}/hook?session=${enc(session)}`);
+			if (r && Array.isArray(r.inbox)) {
+				const fresh = r.inbox.filter((h) => st.told[h.id] !== h.userUpdatedAt && r.released && h.userUpdatedAt <= r.released);
+				if (fresh.length) {
+					for (const h of fresh) {
+						st.told[h.id] = h.userUpdatedAt;
+					}
+					saveHookState(session, st);
+					const list = fresh.map((h) => `${h.id} (${h.kind || 'hand-off'}${h.task ? `, task ${h.task}` : ''})`).join(', ');
+					process.stderr.write(`Project Boards watcher (pb hook watch, in this session's Claude Code hooks): the user has answered or written on the board of project ${slug} while this session was idle: ${list}. ` +
+						'Run `pb inbox` now and act on what it shows (the user\'s questions and requests come before other work), record it on the board, and `pb ack <id>` each once acted on.\n');
+					process.exitCode = 2;
+					return;
+				}
+			}
+			saveHookState(session, st);
+			if (!(await hookWaitOnce(slug, HOOK_WATCH_POLL_S))) {
+				await new Promise((ok) => setTimeout(ok, 30000));
+			}
+		}
+	} finally {
+		release();
+	}
+}
+
 // pb hook install [--user] | uninstall [--user]: add the hook to this project's .claude/settings.local.json (which is
 // often committed or synced between machines, so the entry is a bare `pb hook`: each machine finds its own pb on its
 // PATH), or with --user to ~/.claude/settings.json for every project.
@@ -2264,7 +2421,9 @@ function hookSettingsFile(o) {
 	return path.join(root, '.claude', 'settings.local.json');
 }
 
-const isPbHook = (c) => /(^|[\/"' ])pb"?'? hook$/.test(String(c || '').trim());
+const isPbHook = (c) => /(^|[\/"' ])pb"?'? hook( watch)?$/.test(String(c || '').trim());
+const isPbWatch = (c) => /(^|[\/"' ])pb"?'? hook watch$/.test(String(c || '').trim());
+const BARE_HOOKS = ['pb hook', 'pb hook watch'];
 
 function hookInstall(o, remove) {
 	const file = hookSettingsFile(o);
@@ -2279,7 +2438,7 @@ function hookInstall(o, remove) {
 	setPbHooks(settings, remove);
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
-	console.log(remove ? `removed the pb hook from ${file}` : `added the pb hook to ${file} (SessionStart, PostToolUse and Stop): sessions started from now on begin with the board's brief (pb start) and hear about the user's answers while they work`);
+	console.log(remove ? `removed the pb hook from ${file}` : `added the pb hook to ${file} (SessionStart, PostToolUse and Stop, and the idle watcher pb hook watch): sessions started from now on begin with the board's brief (pb start) and hear about the user's answers while they work, and while they sit idle at their prompt`);
 	if (!remove && !pbOnPath()) {
 		console.error('pb: "pb" is not on this machine\'s PATH, so the hook will fail (silently, Claude never sees it). Put the folder holding pb on PATH, then check with: pb where');
 	}
@@ -2298,6 +2457,10 @@ function setPbHooks(settings, remove) {
 			.filter((g) => g.hooks.length);
 		if (!remove) {
 			groups.push({ ...(ev === 'PostToolUse' ? { matcher: '*' } : {}), hooks: [{ type: 'command', command, timeout: ev === 'SessionStart' ? 20 : 10 }] });
+			// The idle watcher: in the background (asyncRewake), from the start of a session and from each time it stops.
+			if (ev !== 'PostToolUse') {
+				groups.push({ hooks: [{ type: 'command', command: 'pb hook watch', asyncRewake: true, timeout: 86400 }] });
+			}
 		}
 		if (groups.length) {
 			settings.hooks[ev] = groups;
@@ -2347,7 +2510,7 @@ function repairHooks({ force = false } = {}) {
 			continue;
 		}
 		const all = Object.values(settings.hooks || {}).flatMap((groups) => (groups || []).flatMap((g) => g.hooks || []));
-		const pinned = all.filter((x) => isPbHook(x.command) && String(x.command).trim() !== 'pb hook');
+		const pinned = all.filter((x) => isPbHook(x.command) && !BARE_HOOKS.includes(String(x.command).trim()));
 		// An old ritual script: a SessionStart command that is a file whose text runs the board's inbox.
 		const rituals = [];
 		for (const g of (settings.hooks || {}).SessionStart || []) {
@@ -2366,8 +2529,9 @@ function repairHooks({ force = false } = {}) {
 			}
 		}
 		const hasPb = all.some((x) => isPbHook(x.command));
-		const needsStart = hasPb && !((settings.hooks || {}).SessionStart || []).some((g) => (g.hooks || []).some((x) => isPbHook(x.command)));
-		if (!pinned.length && !rituals.length && !needsStart) {
+		const needsStart = hasPb && !((settings.hooks || {}).SessionStart || []).some((g) => (g.hooks || []).some((x) => isPbHook(x.command) && !isPbWatch(x.command)));
+		const needsWatch = hasPb && !['SessionStart', 'Stop'].every((ev) => ((settings.hooks || {})[ev] || []).some((g) => (g.hooks || []).some((x) => isPbWatch(x.command) && x.asyncRewake)));
+		if (!pinned.length && !rituals.length && !needsStart && !needsWatch) {
 			continue;
 		}
 		const was = JSON.stringify(settings);
@@ -2384,6 +2548,7 @@ function repairHooks({ force = false } = {}) {
 			...(pinned.length ? [`the pb hooks ran ${pinnedText}; they now run the bare \`pb hook\``] : []),
 			...(rituals.length ? [`took out the old start-of-session script ${ritualText} (pb hook's SessionStart brief does the same, so the brief came twice)`] : []),
 			...(needsStart && !pinned.length && !rituals.length ? ['added the SessionStart brief (pb start)'] : []),
+			...(needsWatch ? ['added the idle watcher (pb hook watch), which wakes a session idle at its prompt when the user answers'] : []),
 		];
 		const backup = `${file}.before-pb-${VERSION}`;
 		try {
@@ -2399,6 +2564,7 @@ function repairHooks({ force = false } = {}) {
 				...(pinned.length ? [`its pb hooks run ${pinnedText}, which should be the bare \`pb hook\``] : []),
 				...(rituals.length ? [`the old start-of-session script ${ritualText} should come out (the brief comes twice)`] : []),
 				...(needsStart && !pinned.length && !rituals.length ? ['it has no SessionStart brief'] : []),
+				...(needsWatch ? ['it has no idle watcher (pb hook watch)'] : []),
 			];
 			failed.push(`${file} (${e.code || e.message}): ${needed.join('; ')}`);
 			continue;
@@ -4172,6 +4338,10 @@ async function main() {
 			}
 			if (rest[0] === 'repair') {
 				repairHooks({ force: true });
+				return;
+			}
+			if (rest[0] === 'watch') {
+				await hookWatch().catch(() => {});
 				return;
 			}
 			// Run by the hook itself: never fail the session.
