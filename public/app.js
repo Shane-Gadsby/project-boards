@@ -692,6 +692,19 @@ function renderHandoffs() {
 	const acted = all.filter((h) => h.state === 'acted' && matches(h))
 		.sort((a, b) => ((a.ackedAt || '') < (b.ackedAt || '') ? 1 : -1));
 
+	// Chrome's scroll anchoring holds the focused element in place: when the card with the button just pressed (Send,
+	// a choice) moves to another section, the page would follow it down to Answered. Let go of the focus first, so the
+	// view stays where the user is working.
+	const focusCard = document.activeElement && document.activeElement.closest('.card[data-key]');
+	if (focusCard) {
+		const now = all.find((h) => h.id === focusCard.dataset.key);
+		const section = focusCard.closest('#waiting, #answered, #acted');
+		const was = section && { waiting: 'pending', answered: 'answered', acted: 'acted' }[section.id];
+		if (was && (!now || now.state !== was)) {
+			document.activeElement.blur();
+		}
+	}
+
 	// Waiting: one column per lane (plus "Shared" for items without one), or a single list.
 	const wrap = $('#waiting');
 	const ls = lanes();
