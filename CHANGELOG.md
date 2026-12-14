@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.22.0 (2026-12-14)
+
+Fewer tokens per session (task 76): what a session reads at the start, and for each task, is shorter.
+
+- **The SessionStart brief** (`pb start`) no longer lists every procedure: it gives the count, how to find the right
+  one (`pb proc suggest "<what you will do>"`), and names only the pinned, changed-this-week and broken ones. About
+  half the size it was.
+- **Hand-overs go stale with their task.** `pb handover --task <id> "..."` ties the note to a task, and the brief
+  leaves a note out once every task it names ("task 71") is done, instead of sending the next session after finished
+  work. `pb handover` with no text prints the note.
+- **`pb task <id>` prints text**: state, next step, summary, body, subtasks, links and the newest 3 log entries.
+  `--json` gives the record as before (scripts that read `pb task` output need it). **`pb show <id>`** takes a task
+  or a hand-off.
+- **Messages from the user** show as `[new]` in the inbox and the brief, not `[answered]`.
+- **`pb onboard`** prints the guide's core (intro, global rules, cheat sheet, an index of sections), 9 KB of the
+  41 KB. `--section 1,2,3,8` (or a word) prints sections, and enrolling a project reads those four; `--full` prints
+  all of it. The /onboard page is unchanged.
+
 ## 1.21.0 (2026-12-14)
 
 - **Tell sessions now reaches idle sessions** (task 75). Until now a session heard the board only through hooks, and a
