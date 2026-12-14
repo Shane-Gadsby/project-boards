@@ -118,7 +118,7 @@ baseline live). The server comes from `PB_URL`, else `.project-boards.json` (`pb
 | Command | Does |
 |---|---|
 | `pb tasks [--status todo\|active\|done] [--json]` | Lists tasks: column, id, state, owner, title. |
-| `pb task <id>` | One task as JSON, with its details and log. |
+| `pb task <id>` | One task as text: state, next step, body and the newest log entries (`--json` for the record). `pb show <id>` takes a task or a hand-off. |
 | `pb add --title <t> [--id <id>] [--state <s>] [--owner <o>] [--branch <b>] [--results <p>] [--needs <n>] [--claimed <c>] [--summary <s>] [--priority <p>] [--source <s>] [--file <path>] [--body-file <f>] [--note <t>]` | Creates a task. Without `--id` the next number is used. |
 | `pb update <id> [same fields] [--status todo\|active\|done] [--note <t>]` | Changes a task. `--note` appends to its log. `--status` forces the column. |
 | `pb add/update ... --tag <t> [--tag <t2>] [--untag <t3>]` | Adds or removes tags, keeping the others (e.g. `--tag demo-app` so a project waiting on `<project>/tag:demo-app` picks it up). |

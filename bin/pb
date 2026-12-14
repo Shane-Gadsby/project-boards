@@ -12,7 +12,7 @@ const crypto = require('crypto');
 const { execFileSync, spawn, spawnSync } = require('child_process');
 
 // Bump on every change: the server reads this line to publish the version (GET /api/pb), and pb upgrade compares it.
-const VERSION = '1.21.0';
+const VERSION = '1.22.0';
 
 // Where pb self-update looks: the latest published release, which has pb and pb.sha256 attached. Drafts and pre-releases
 // are not offered.
@@ -230,7 +230,7 @@ The server is picked by $PB_URL, else ${MARKER_FILE} (found upward from here), e
 The project is picked by --project <slug>, else $PB_PROJECT, else that file, else the registered project whose folder
 (this machine's own, see pb where) contains the current directory.
 
-A second host or a second board (full steps: pb onboard): in the repo, pb use <url> --project <slug> writes the marker
+A second host or a second board (full steps: pb onboard --section 2): in the repo, pb use <url> --project <slug> writes the marker
 file; commit it, never a token (tokens stay in ~/.config/project-boards, one per server). A sub-folder of that repo with its
 own board: cd there, pb use <url> --project <slug> --here (the nearest marker file above the current folder wins). Each PC
 runs pb login once per server. PCs may keep the repo anywhere, on any OS: the marker names the project, not a folder, and
@@ -242,7 +242,9 @@ paths the board stores (pb add --file) are relative to the marker's folder.
                                     whether the pb hooks in the Claude Code settings point at a pb that is gone or another one
   pb ensure                         is the board reachable? If not, tell the user (exit 2)
   pb health                         is the server up?
-  pb onboard [--short]              the server's onboarding guide for this project (--short: the one-page cheat sheet, same as pb help --short)
+  pb onboard [--section <key>,...] [--full] [--short]   the server's onboarding guide for this project: its core (intro,
+                                    global rules, cheat sheet, an index of sections); --section 1,2,3,8 or a word picks
+                                    sections, --full all of it, --short only the cheat sheet (same as pb help --short)
 
   pb login [--name <n>] [--no-browser]   sign this machine in: opens a browser tab where the user approves it
   pb logout                         revoke this machine's token and forget it
@@ -327,9 +329,10 @@ paths the board stores (pb add --file) are relative to the marker's folder.
          [--all] [--tag <t>] [--owner <o>] [--since <ISO time>] [--fields a,b] [--limit N] [--quiet: ids only]
          [--archived | --grep <text>]  done tasks untouched for 30 days are archived and left out; --archived lists them
                                     too, --grep (or --q) searches every task (id, title, summary, body, log)
-  pb task <id> [--log-tail N] [--full] [--hidden]   one task as JSON: summary first, then body, subtasks, links, log. With a
-                                    summary set only the newest 10 log entries come (the summary stands in for the
-                                    rest); --log-tail N picks how many, --full all of them, --hidden adds hidden ones
+  pb task <id> [--log-tail N] [--full] [--hidden] [--json]   one task as text: state, next step, summary, body, subtasks,
+                                    links and the newest 3 log entries; --log-tail N picks how many, --full all of them,
+                                    --hidden adds hidden ones; --json the record (with a summary set, its newest 10 entries)
+  pb show <id>                      a task or a hand-off, by id (pb task for tasks, the hand-off's lines otherwise)
   pb log <task> "<text>"            add a note to a task's log (what update --note does)
   pb done <id>... ["<note>"] [--commit [sha]] [--media <file>]   close tasks, saying why, with the commit or a picture
   pb next                           the task to pick up: active ones first (with their next step), then the oldest todo
@@ -388,7 +391,8 @@ paths the board stores (pb add --file) are relative to the marker's folder.
   pb handoffs [--all | --state pending|answered|acted] [--json]   pending ones (with their age) unless asked
   pb start                          a session's whole start in one call: login, settings, hand-over note, conventions,
                                     rules, inbox, active tasks with their next step (the SessionStart hook prints it)
-  pb handover "<text>" | --clear    the project's hand-over note: where you stopped and what is next (pb start shows it)
+  pb handover [--task <id>] "<text>" | --clear   the project's hand-over note: where you stopped and what is next (pb start
+                                    shows it until every task it names is done; --task names one); no text: print it
   pb handoffs withdraw <id>... [--note <text>]   withdraw hand-offs that no longer apply: unanswered ones are hidden and
          | --all-pending [--before <date>]       moved to the finished list (answered ones are skipped: pb ack those)
   pb inbox [--json]                 what the user answered or said that you have not acknowledged
@@ -1238,13 +1242,57 @@ async function searchCommand(o) {
 }
 
 // pb onboard [--short], pb help --short: the server's own text, so it is always the version the server is running.
+// pb onboard: the guide is about 40 KB, most of it needed once per project, so by default only its core comes (the
+// intro, the global rules, the cheat sheet and an index of the sections); --section 1,2,3,8 or --section inbox picks
+// sections, --full prints all of it (what the /onboard page shows).
 async function printOnboarding(o, short) {
 	const slug = await findProject(o);
-	const r = await request('GET', `/onboard${slug ? `/${enc(slug)}` : ''}${short ? '/short?format=json' : ''}`);
-	if (!r.ok) {
-		die(`the onboarding text: ${r.status} ${r.data && r.data.error ? r.data.error : ''}`);
+	const fetchText = async (sh) => {
+		const r = await request('GET', `/onboard${slug ? `/${enc(slug)}` : ''}${sh ? '/short?format=json' : ''}`);
+		if (!r.ok) {
+			die(`the onboarding text: ${r.status} ${r.data && r.data.error ? r.data.error : ''}`);
+		}
+		return typeof r.data === 'string' ? r.data : r.data.text;
+	};
+	if (short || o.full) {
+		console.log(await fetchText(short));
+		return;
 	}
-	console.log(typeof r.data === 'string' ? r.data : r.data.text);
+	const text = await fetchText(false);
+	const parts = [];
+	for (const line of text.split('\n')) {
+		if (/^## /.test(line) || !parts.length) {
+			const m = /^## (\d+)\./.exec(line);
+			parts.push({ head: line, key: m ? m[1] : '', lines: [] });
+		}
+		parts[parts.length - 1].lines.push(line);
+	}
+	parts.forEach((p, i) => {
+		const words = p.head.replace(/^#+\s*(\d+\.\s*)?/, '').replace(/\(.*$/, '').toLowerCase();
+		p.name = words.trim();
+		p.key = p.key || words.split(/[^a-z]+/).filter((w) => w.length > 3)[0] || String(i);
+	});
+	const [intro, ...sections] = parts;
+	const want = typeof o.section === 'string' ? o.section.toLowerCase().split(',').map((x) => x.trim()).filter(Boolean) : null;
+	if (want) {
+		const hits = sections.filter((p) => want.some((w) => p.key === w || (!/^\d+$/.test(w) && p.name.includes(w))));
+		if (!hits.length) {
+			die(`no section "${o.section}": ${sections.map((p) => p.key).join(', ')} (pb onboard lists them)`);
+		}
+		console.log(hits.map((p) => p.lines.join('\n').trim()).join('\n\n'));
+		return;
+	}
+	const rules = sections.find((p) => /^global rules/.test(p.name));
+	const out = [intro.lines.join('\n').trim()];
+	if (rules) {
+		out.push(rules.lines.join('\n').trim());
+	}
+	out.push(await fetchText(true).catch(() => ''));
+	out.push(`## The rest of this guide, by section (pb onboard --section <key>[,<key>]; --full for all of it)\n\n${sections.filter((p) => p !== rules)
+		.map((p) => `- ${p.key}: ${p.head.replace(/^#+\s*/, '')} (${Math.round(p.lines.join('\n').length / 100) / 10} KB)`).join('\n')}\n
+Enrolling a project (its first session): read sections 1, 2, 3 and 8 (pb onboard --section 1,2,3,8) and follow them.
+A session in a project that is already enrolled needs none of it: the SessionStart brief (pb start) has what it needs.`);
+	console.log(out.filter(Boolean).join('\n\n'));
 }
 
 function ago(iso) {
@@ -1980,7 +2028,7 @@ function handoffLines(h) {
 		: [h.answer, h.note ? `note: ${h.note}` : ''].filter((x) => x !== undefined && x !== null && String(x).trim()).join(' | ');
 	// In the inbox with nothing left in it: the user cleared the answer.
 	const withdrawn = h.state === 'answered' && h.kind !== 'message' && !ans.trim() && !(h.replyMedia || []).length;
-	out.push(`[${withdrawn || h.withdrawnAt ? 'withdrawn' : h.state || ''}] ${h.id} (${h.kind}${h.lane ? `, ${h.lane}` : ''}${h.task ? `, task ${h.task}` : ''}${h.visible === false ? ', hidden' : ''}${h.stale ? ', stale: pending a long time' : ''}${h.state === 'pending' && h.created ? `, asked ${ago(h.created)}` : ''}): ${h.title || h.question}`);
+	out.push(`[${withdrawn || h.withdrawnAt ? 'withdrawn' : h.kind === 'message' && h.state === 'answered' ? 'new' : h.state || ''}] ${h.id} (${h.kind}${h.lane ? `, ${h.lane}` : ''}${h.task ? `, task ${h.task}` : ''}${h.visible === false ? ', hidden' : ''}${h.stale ? ', stale: pending a long time' : ''}${h.state === 'pending' && h.created ? `, asked ${ago(h.created)}` : ''}): ${h.title || h.question}`);
 	if (h.kind === 'message' && h.question) {
 		out.push(`    message: ${String(h.question).replace(/\n/g, '\n             ')}`);
 	}
@@ -2013,27 +2061,40 @@ function handoffLines(h) {
 // pb start: everything a fresh session needs, in one call and a few lines, in place of ensure + whoami + settings +
 // rules + inbox + tasks. Each part says "nothing" when empty rather than vanishing, so a quiet board reads as checked.
 // The SessionStart hook prints the same (pb hook).
-// The procedures in pb start: one line each (id and when to use it), the project's pinned ones first (the server sorts them),
-// and a line for the ones broken or not verified for 30 days, which a session should not trust blindly.
+// The procedures in pb start: a count and how to find the right one, not the whole list (it was the biggest part of
+// every session's brief). Named are only the ones a session should know about before it looks: pinned for this
+// project, changed this week, broken when last used.
 function procedureIndex(list) {
 	if (!Array.isArray(list) || !list.length) {
 		return [];
 	}
-	const out = [`Procedures (${list.length}): before you run anything that opens a window, plays sound, uses the GPU, drives a browser or measures speed, read the matching one (pb proc <id>; pb proc suggest "<what you will do>"; pb proc <id> --brief for a sub-agent prompt; pb proc check <id>), and say which you used (pb look --procedure <id>)`];
-	for (const p of list) {
-		const word = p.status === 'broken' ? ' [BROKEN]' : '';
-		const changed = p.version > 1 && Date.now() - Date.parse(p.updated) < 7 * 86400000 ? ' [changed this week]' : '';
-		out.push(`  ${p.pinned ? '* ' : ''}${p.id}${word}${changed}: ${oneLine(String(p.useWhen || p.title).split(/(?<=\.)\s/)[0], 75)}`);
-	}
+	const out = [`Procedures (${list.length}): before you run anything that opens a window, plays sound, uses the GPU, drives a browser or measures speed, find the matching one with pb proc suggest "<what you will do>" (pb procs lists them), read it (pb proc <id>; --brief for a sub-agent prompt), and say which you used (pb look --procedure <id>)`];
+	const week = (p) => p.version > 1 && Date.now() - Date.parse(p.updated) < 7 * 86400000;
+	const named = (label, ps) => ps.length && out.push(`  ${label}: ${ps.map((p) => `${p.id} (${oneLine(String(p.useWhen || p.title).split(/(?<=\.)\s/)[0], 60)})`).join('; ')}`);
+	named('Pinned for this project', list.filter((p) => p.pinned));
+	named('Changed this week', list.filter((p) => !p.pinned && week(p)));
 	const broken = list.filter((p) => p.status === 'broken').map((p) => p.id);
-	const old = list.filter((p) => p.status === 'unverified' || p.status === 'stale').map((p) => p.id);
 	if (broken.length) {
 		out.push(`  Broken when last used: ${broken.join(', ')} (pb proc <id> says what happened)`);
 	}
-	if (old.length) {
-		out.push(`  Not verified for ${PROC_STALE_DAYS}+ days: ${old.slice(0, 6).join(', ')}${old.length > 6 ? ` and ${old.length - 6} more (pb stale lists them)` : ''} (pb proc verify <id> --ok after a clean run)`);
+	const old = list.filter((p) => p.status === 'unverified' || p.status === 'stale').length;
+	if (old) {
+		out.push(`  ${old} not verified for ${PROC_STALE_DAYS}+ days (pb stale lists them; pb proc verify <id> --ok after a clean run)`);
 	}
 	return out;
+}
+
+// The tasks a hand-over note is about ("task 71", "Task 75 released; next: task 76", or pb handover --task), and,
+// when every one of them is done, their ids: a note about finished work is stale and only costs the next session
+// calls to find that out. A task no longer in the list was archived, which is done too.
+function handoverDone(text, tasks) {
+	if (!Array.isArray(tasks)) {
+		return null;
+	}
+	const ids = [...new Set([...String(text).matchAll(/\btasks?\s+#?(\d+)/gi)].map((m) => m[1]))];
+	const byId = new Map(tasks.map((t) => [String(t.id), t]));
+	const done = (id) => !byId.has(id) || byId.get(id).status === 'done';
+	return ids.length && ids.every(done) ? ids : null;
 }
 
 async function startBrief(slug) {
@@ -2060,7 +2121,9 @@ async function startBrief(slug) {
 		out.push(`Sub-agent slots taken (${slots.length} of ${p.maxSubagents}): ${slots.map(([id, s]) => `${id} ${s.session || '?'}${s.label ? ` (${s.label})` : ''}, ${inTime(s.expires)} left`).join('; ')}`);
 	}
 	if (p.handover) {
-		out.push(`Hand-over (${ago(p.handover.at)}, ${p.handover.by}): ${p.handover.text}`);
+		const gone = handoverDone(p.handover.text, all);
+		out.push(gone ? `Hand-over (${ago(p.handover.at)}): left out, since ${gone.length === 1 ? `task ${gone[0]}, the one it is about, is` : `tasks ${gone.join(', ')}, the ones it is about, are`} done (pb handover prints it)`
+			: `Hand-over (${ago(p.handover.at)}, ${p.handover.by}): ${p.handover.text}`);
 	}
 	out.push(p.conventions ? `Conventions for this project:\n${p.conventions.trim().split('\n').map((l) => `  ${l}`).join('\n')}` : 'Conventions: none set (pb set --conventions "...")');
 	if (rules) {
@@ -2108,6 +2171,43 @@ async function startBrief(slug) {
 	}
 	out.push(`Board: ${c.todo || 0} todo, ${c.active || 0} active, ${c.waitingTasks || 0} waiting on a person; ${c.waiting || 0} hand-off${c.waiting === 1 ? '' : 's'} waiting on the user; ${c.reports || 0} new report${c.reports === 1 ? '' : 's'}${c.reports ? ' (pb reports)' : ''}`);
 	return out;
+}
+
+// pb task <id> as text: the head in a few lines, then summary, body, subtasks and links, then the newest log entries
+// (3 unless --log-tail or --full). --json is the full record.
+const TASK_TEXT_LOG = 3;
+function printTaskText({ head, summary, body, log, logTotal, logHidden }, o) {
+	const t = head;
+	const bits = [t.state && t.state !== t.status ? `${t.status}, ${t.state}` : t.status || t.state, t.priority ? `priority ${t.priority}` : '',
+		t.owner ? `owner ${t.owner}` : '', t.lane ? `lane ${t.lane}` : '', (t.tags || []).length ? `tags ${t.tags.join(', ')}` : '',
+		t.updated ? `updated ${ago(t.updated)}` : ''].filter(Boolean);
+	const out = [`${t.id}: ${t.title} [${bits.join('; ')}]`];
+	const shown = new Set(['id', 'title', 'state', 'status', 'priority', 'owner', 'lane', 'tags', 'updated', 'created', 'version', 'statusLocked', 'project']);
+	for (const [k, v] of Object.entries(t)) {
+		if (shown.has(k) || v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) {
+			continue;
+		}
+		const val = typeof v === 'string' ? v : Array.isArray(v) && v.every((x) => typeof x !== 'object') ? v.join(', ')
+			: Array.isArray(v) ? v.map((x) => (x && (x.id || x.to || x.from) ? [x.rel, x.id || x.to || x.from, x.title || x.status].filter(Boolean).join(' ') : JSON.stringify(x))).join('; ')
+			: JSON.stringify(v);
+		out.push(`${k}: ${val.replace(/\n/g, '\n  ')}`);
+	}
+	if (summary) {
+		out.push(`summary: ${String(summary).replace(/\n/g, '\n  ')}`);
+	}
+	if (body) {
+		out.push(`body:\n  ${String(body).trim().replace(/\n/g, '\n  ')}`);
+	}
+	const entries = log || [];
+	const n = o.full ? entries.length : o['log-tail'] !== undefined ? Number(o['log-tail']) || 0 : TASK_TEXT_LOG;
+	const tail = n ? entries.slice(-n) : [];
+	if (tail.length) {
+		const total = Math.max(logTotal || 0, entries.length);
+		out.push(`log (${tail.length < total ? `newest ${tail.length} of ${total}: --log-tail N or --full for more` : `${total}`}${logHidden ? `; ${logHidden} hidden, --hidden` : ''}):`);
+		tail.forEach((e) => out.push(`  ${ago(e.at)}, ${e.by} [${e.id}]: ${String(e.text).replace(/\n/g, '\n    ')}`));
+	}
+	out.push('(pb task <id> --json for the full record)');
+	console.log(out.join('\n'));
 }
 
 function printHandoff(h) {
@@ -3883,7 +3983,7 @@ async function main() {
 		}
 		case 'task': {
 			if (!o._[0]) {
-				die('pb task <id> [--log-tail N] [--full] [--hidden]');
+				die('pb task <id> [--log-tail N] [--full] [--hidden] [--json]');
 			}
 			const q = new URLSearchParams();
 			if (o.hidden) {
@@ -3904,9 +4004,41 @@ async function main() {
 			if (head.file && projectRoot() && fromBoardPath(head.file, projectRoot()) !== head.file) {
 				head.fileHere = fromBoardPath(head.file, projectRoot());
 			}
+			if (!o.json) {
+				printTaskText({ head, summary, body, log, logTotal: logTotal || (log || []).length, logHidden }, o);
+				return;
+			}
 			const out = { ...head, ...(summary ? { summary } : {}), ...(body !== undefined ? { body } : {}), ...(logHidden ? { logHidden: `${logHidden} hidden entries left out (--hidden shows them)` } : {}),
 				...(logTotal ? { logCut: `showing the newest ${(log || []).length} of ${logTotal} log entries (--full for all, --log-tail N)` } : {}), log };
 			console.log(JSON.stringify(out, null, 2));
+			return;
+		}
+		case 'show': {
+			// pb show <id>: a task, or else a hand-off, by id; sessions reach for it, so it is just the two in one.
+			const id = o._[0];
+			if (!id) {
+				die('pb show <task or hand-off id>');
+			}
+			const slug = await resolveProject(o);
+			const r = await request('GET', `/api/projects/${enc(slug)}/tasks/${enc(id)}`).catch(() => null);
+			if (r && r.ok) {
+				const { summary, body, log, logHidden, ...head } = r.data;
+				printTaskText({ head, summary, body, log, logTotal: (log || []).length, logHidden }, o);
+				return;
+			}
+			const h = (await api('GET', `/api/projects/${enc(slug)}/handoffs?state=`)).find((x) => x.id === id);
+			if (!h) {
+				die(`no task or hand-off ${id} in ${slug}`);
+			}
+			if (o.json) {
+				console.log(JSON.stringify(h, null, 2));
+				return;
+			}
+			printHandoff(h);
+			if (h.kind !== 'message' && h.question && h.question !== h.title) {
+				console.log(`    question: ${String(h.question).replace(/\n/g, '\n              ')}`);
+			}
+			(h.choices || []).forEach((c) => console.log(`    choice: ${typeof c === 'string' ? c : [c.label, c.detail].filter(Boolean).join(' | ')}`));
 			return;
 		}
 		case 'log': {
@@ -4261,11 +4393,19 @@ async function main() {
 			console.log((await startBrief(await resolveProject(o))).join('\n'));
 			return;
 		case 'handover': {
-			const text = o.clear ? '' : o._.join(' ');
-			if (!text && !o.clear) {
-				die('pb handover "<where I stopped, what is next>" | pb handover --clear');
-			}
 			const slug = await resolveProject(o);
+			let text = o.clear ? '' : o._.join(' ');
+			if (!text && !o.clear) {
+				// No text: print the note as it stands (pb start leaves it out once its tasks are done).
+				const p = await api('GET', `/api/projects/${enc(slug)}`);
+				console.log(p.handover ? `Hand-over (${ago(p.handover.at)}, ${p.handover.by}): ${p.handover.text}` : `${slug}: no hand-over note (pb handover --task <id> "<where I stopped, what is next>" sets one)`);
+				return;
+			}
+			// --task ties the note to a task, so pb start drops it once that task is done.
+			const task = o.task !== undefined && o.task !== true ? String(o.task) : '';
+			if (task && !new RegExp(`\\btasks?\\s+#?${task}\\b`, 'i').test(text)) {
+				text = `Task ${task}: ${text}`;
+			}
 			await api('PATCH', `/api/projects/${enc(slug)}`, { handover: text });
 			console.log(o.clear ? `${slug}: hand-over note cleared` : `${slug}: hand-over note saved (pb start prints it first)`);
 			return;

@@ -55,7 +55,7 @@ has "the task is listed" "first task"
 check "summary" "$PB" update 1 --summary "where it stands" --note "noisy step"
 check "task shows summary" "$PB" task 1
 has "summary is there" "where it stands"
-ENTRY=$("$PB" task 1 | sed -n 's/.*"id": "\([0-9a-f]\{6\}\)".*/\1/p' | head -1)
+ENTRY=$("$PB" task 1 --json | sed -n 's/.*"id": "\([0-9a-f]\{6\}\)".*/\1/p' | head -1)
 check "hide a log entry" "$PB" log hide 1 "$ENTRY"
 check "hidden entry is left out" sh -c "! \"$PB\" task 1 | grep -q noisy"
 check "edit it" "$PB" log edit 1 "$ENTRY" "tidied step"
@@ -67,7 +67,13 @@ check "subtask" "$PB" add --title "second task" --state in-progress --parent 1
 check "wait on the user" "$PB" wait-on-user 2 "a check on a phone"
 check "waiting is its own column" sh -c "\"$PB\" tasks --status waiting | grep -q 'a check on a phone'"
 check "link" "$PB" link 1 2 --rel blocks
-check "children and links" sh -c "\"$PB\" task 1 | grep -q '\"children\"' && \"$PB\" task 1 | grep -q '\"related\"'"
+check "children and links" sh -c "\"$PB\" task 1 --json | grep -q '\"children\"' && \"$PB\" task 1 --json | grep -q '\"related\"'"
+check "task as text" sh -c "\"$PB\" task 1 | grep -q '^1: first task \\[' && \"$PB\" task 1 | grep -q '^summary: where it stands'"
+check "pb show finds a task" sh -c "\"$PB\" show 2 | grep -q '^2: second task'"
+check "pb show finds a hand-off" sh -c "\"$PB\" show old | grep -q 'old (choice\\|old (text\\|old (info'"
+check "hand-over on a live task is shown" sh -c "\"$PB\" handover --task 2 'carry on' >/dev/null && \"$PB\" start | grep -q 'Hand-over.*Task 2: carry on'"
+check "hand-over on a done task is left out" sh -c "\"$PB\" handover 'Task 3 nearly done' >/dev/null && \"$PB\" add --title third >/dev/null && \"$PB\" done 3 'finished' >/dev/null && \"$PB\" start | grep -q 'Hand-over.*left out, since task 3' && \"$PB\" handover | grep -q 'Task 3 nearly done'"
+check "onboard prints its core and an index" sh -c "\"$PB\" onboard | grep -q 'pb onboard --section 1,2,3,8' && \"$PB\" onboard --section 1 | grep -q '^## 1\\.' && \"$PB\" onboard --full | grep -q '^## 8\\.'"
 check "a loop is refused" sh -c "! \"$PB\" update 1 --parent 2"
 check "search" "$PB" search phone
 has "search finds the waiting note" "second task"
@@ -365,7 +371,7 @@ TID=$("$PB" tasks | sed -n 's/^[a-z]* *\([0-9]*\) .*has a file$/\1/p')
 check "stored relative, with forward slashes" sh -c "curl -fsS $BASE/api/projects/demo/tasks/$TID | grep -q '\"file\": \"docs/a.md\"'"
 cd "$WORK/pcB/some/where/else/x"
 printf '{"server":"%s","project":"demo"}' "$BASE" > "$WORK/pcB/some/where/else/.project-boards.json"
-check "read back against this PC's root" "$PB" task "$TID"
+check "read back against this PC's root" "$PB" task "$TID" --json
 has "fileHere is this PC's" "\"fileHere\": \"$WORK/pcB/some/where/else/docs/a.md\""
 check "a file outside the project stays as given" sh -c "$PB add --title outside --file /etc/hostname >/dev/null && curl -fsS $BASE/api/projects/demo/tasks | grep -q '\"file\": \"/etc/hostname\"'"
 check "pb hook install writes the bare command" sh -c "cd \"$WORK/pcA/repo/sub\" && \"$PB\" hook install && grep -q '\"command\": \"pb hook\"' .claude/settings.local.json && ! grep -q \"$WORK\" .claude/settings.local.json"
