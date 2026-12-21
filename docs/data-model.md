@@ -142,7 +142,10 @@ included. `data/research-settings.json`: `{warnDays, staleDays}` (30 and 90 unle
 ## Locks
 
 `data/locks.json`: `{<name>: {what, session, since, ttlMin, expires}}`. A lease like a busy lane (lib/automations.js): the
-holder's calls renew it, the sweep lets it go when it runs out (`PB_LOCK_TTL_MIN`, default 60).
+holder's calls renew it, the sweep lets it go when it runs out (`PB_LOCK_TTL_MIN`, default 60). `until` is a hard end that
+no renewal passes.
+
+`data/locks.jsonl`: one line per event, `{at, event: lock|unlock|forced|expired, name, session, what, heldMin, waitedMin}`.
 
 ## Watchers
 

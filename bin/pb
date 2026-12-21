@@ -12,7 +12,7 @@ const crypto = require('crypto');
 const { execFileSync, spawn, spawnSync } = require('child_process');
 
 // Bump on every change: the server reads this line to publish the version (GET /api/pb), and pb upgrade compares it.
-const VERSION = '1.22.0';
+const VERSION = '1.23.0';
 
 // Where pb self-update looks: the latest published release, which has pb and pb.sha256 attached. Drafts and pre-releases
 // are not offered.
@@ -312,11 +312,13 @@ paths the board stores (pb add --file) are relative to the marker's folder.
                                     it is a lease that runs out (default 2 h; --ttl takes 90s, 30m, 2h, 1d) and any pb call
                                     from this session renews it, so a crashed session cannot leave a lane busy for good
                                     pb busy <lane> --clear
-  pb lock <name> [--ttl 30m] ["what for"] [--wait [--timeout 30m]]   a named lock shared by every project (the GPU, say):
+  pb lock <name> [--ttl 30m] [--max 20m] ["what for"] [--wait [--timeout 30m]]   a named lock shared by every project (the GPU, say):
                                     refused while another session holds it; --wait queues for it. It names this session, runs
-                                    out (default 60 min) and is renewed by any pb call from this session
+                                    out (default 60 min) and is renewed by any pb call from this session. --max is a hard end that
+                                    nothing renews, so a forgotten unlock cannot keep it
   pb unlock <name> [--force]        let go (--force: take it off a session that is gone)
-  pb locks                          who holds which lock now
+  pb locks [--log [N]] [--json]     who holds which lock now; --log: the last N (50) locks, releases and expiries, with how long
+                                    each was held and waited for
   pb agents                         maxSubagents, the slots taken and how many tasks are being worked on now
   pb slot [take [<label>] [--ttl 2h] | release [<id>]]   sub-agent slots: take is refused at maxSubagents, release frees
                                     this session's slots (or one id); they run out like a busy lane. Without a verb: list them
@@ -1439,11 +1441,11 @@ function lockLine(l) {
 	return `${pad(l.name, 12)} ${pad(l.session || '?', 24)} ${pad(`${inTime(l.expires)} left`, 12)} since ${ago(l.since)}${l.what ? `  ${l.what}` : ''}`;
 }
 
-// pb lock <name> [--ttl 30m] ["what for"] [--wait [--timeout 30m]]
+// pb lock <name> [--ttl 30m] [--max 20m] ["what for"] [--wait [--timeout 30m]]
 async function lockCommand(o) {
 	const [name, ...what] = o._;
 	if (!name) {
-		die('pb lock <name> [--ttl 30m] ["what for"] [--wait [--timeout 30m]]   (pb locks lists them; pb unlock <name> lets go)');
+		die('pb lock <name> [--ttl 30m] [--max 20m] ["what for"] [--wait [--timeout 30m]]   (pb locks lists them; pb unlock <name> lets go)');
 	}
 	if (!SESSION) {
 		die('a lock needs a session name to say who holds it: pass --session <name>, or set PB_SESSION (or CLAUDE_SESSION_ID)');
@@ -1452,17 +1454,24 @@ async function lockCommand(o) {
 	if (typeof o.ttl === 'string') {
 		body.ttlMin = minutesOf(o.ttl);
 	}
+	if (typeof o.max === 'string') {
+		body.maxMin = minutesOf(o.max);
+	}
+	const asked = Date.now();
 	const give = o.wait ? Date.now() + (typeof o.timeout === 'string' ? minutesOf(o.timeout) : 30) * 60000 : 0;
 	const pollMs = Math.max(200, Number(process.env.PB_LOCK_POLL_SEC || 5) * 1000);
 	let told = false;
 	for (;;) {
+		if (told) {
+			body.waitedMin = (Date.now() - asked) / 60000;
+		}
 		const r = await request('POST', `/api/locks/${enc(name)}`, body);
 		if (r.status === 401) {
 			die(`POST /api/locks/${name}: ${r.data && r.data.error ? r.data.error : 'login required'}`, 3);
 		}
 		if (r.ok) {
 			const l = r.data;
-			console.log(`lock ${name} is yours${l.what ? ` (${l.what})` : ''}: held by ${l.session}, runs out in ${inTime(l.expires)}; any pb call from this session renews it; pb unlock ${name} when done`);
+			console.log(`lock ${name} is yours${l.what ? ` (${l.what})` : ''}: held by ${l.session}, runs out in ${inTime(l.expires)}; ${l.until ? `it ends ${l.until.slice(11, 16)} UTC at the latest, whatever this session does` : 'any pb call from this session renews it'}; pb unlock ${name} when done`);
 			return;
 		}
 		if (r.status !== 409 || !give) {
@@ -1480,9 +1489,14 @@ async function lockCommand(o) {
 }
 
 async function locksCommand(o) {
-	const r = await api('GET', '/api/locks');
+	const n = o.log === true ? 50 : Number(o.log) || 0;
+	const r = await api('GET', `/api/locks${n ? `?history=${n}` : ''}`);
 	if (o.json) {
 		console.log(JSON.stringify(r, null, 2));
+		return;
+	}
+	if (n) {
+		(r.history || []).forEach((h) => console.log(`${h.at.slice(0, 16).replace('T', ' ')}  ${pad(h.event, 8)} ${pad(h.name, 12)} ${pad(h.session || '?', 24)}${h.heldMin !== undefined ? ` held ${h.heldMin} min` : ''}${h.waitedMin ? ` waited ${h.waitedMin} min` : ''}${h.what ? `  ${h.what}` : ''}`));
 		return;
 	}
 	r.locks.forEach((l) => console.log(lockLine(l)));

@@ -28,7 +28,7 @@ const { createResearch } = require('./lib/research');
 const { createLocks } = require('./lib/locks');
 const { createProcedures } = require('./lib/procedures');
 
-const VERSION = '1.22.0';
+const VERSION = '1.23.0';
 const ROOT = __dirname;
 const PORT = Number(process.env.PB_PORT || 4780);
 const HOST = process.env.PB_HOST || '0.0.0.0';
@@ -874,6 +874,13 @@ function requireLookMedia(rec, actor) {
 	}
 }
 
+// The page marks each step, so a list of none could never be answered: its Send button has nothing to send.
+function requireSteps(rec, actor) {
+	if (rec.kind === 'steps' && actor !== 'import' && !(rec.steps || []).some((s) => s.do)) {
+		throw httpError(400, 'a "steps" hand-off needs at least one step, or there is nothing on the page to mark: pb ask --step "do this|this should happen"');
+	}
+}
+
 function slugify(text) {
 	return String(text || 'item').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'item';
 }
@@ -937,6 +944,7 @@ function upsertHandoff(proj, body, actor) {
 			throw httpError(409, `hand-off ${id} is already ${state}, so its question was not replaced and the new one would never reach the inbox. Use a new id, or send reopen: true (pb ask --reopen) to clear the old answer and ask again`);
 		}
 		requireLookMedia(rec, actor);
+		requireSteps(rec, actor);
 		rec.updated = now();
 		rec.version = existing.version + 1;
 		proj.handoffs.set(id, rec);
@@ -969,6 +977,7 @@ function upsertHandoff(proj, body, actor) {
 	}
 	validateHandoff(rec);
 	requireLookMedia(rec, actor);
+	requireSteps(rec, actor);
 	if (actor === 'user') {
 		rec.userUpdatedAt = now();
 	}

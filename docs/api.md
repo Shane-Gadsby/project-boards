@@ -285,8 +285,8 @@ Both are global (no project in the path). Reads of research carry `ageDays`, `ch
 | POST | `/api/research/{id}/checked` | `{note}` | the entry, `lastChecked` now |
 | DELETE | `/api/research/{id}` | | the signed-in user only |
 | GET, PUT | `/api/research/settings` | `{warnDays, staleDays}` (PUT: the signed-in user only) | the limits |
-| GET | `/api/locks` | | `{locks: [{name, what, session, since, ttlMin, expires}]}` |
-| POST | `/api/locks/{name}` | `{what, ttlMin}` | the lock, 201. 409 while another session holds it; needs the `X-PB-Session` header |
+| GET | `/api/locks` | `?history=n` | `{locks: [{name, what, session, since, ttlMin, expires, until}]}`; with `history`, also the last n lines of the lock log |
+| POST | `/api/locks/{name}` | `{what, ttlMin, maxMin, waitedMin}` | the lock, 201. `maxMin` sets `until`, a hard end nothing renews; `waitedMin` only goes into the log. 409 while another session holds it; needs the `X-PB-Session` header |
 | DELETE | `/api/locks/{name}` | `?force=1` | `{released}`. 409 for a session that is not the holder, unless forced or the user |
 
 Page events: `{type: "research", action: "put|checked|delete|settings", id}` and `{type: "locks", record: [...]}` are sent on every project's stream.
