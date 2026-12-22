@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.23.0 (2026-12-22)
+
+- **`pb lock --max 20m`**: a hard end for a lock. Any pb call from the holder renews a lock, so a forgotten unlock could
+  keep a machine for hours; nothing renews past `--max` (task 551 of a project that shares a benchmark machine).
+- **`pb locks --log`**: past locks, releases and expiries, with how long each was held and waited for.
+- **A steps hand-off needs at least one step** (task 77). One without any could not be answered from the page, because
+  its Send button had nothing to send.
+
 ## 1.22.0 (2026-12-14)
 
 Fewer tokens per session (task 76): what a session reads at the start, and for each task, is shorter.

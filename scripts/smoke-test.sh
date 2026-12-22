@@ -113,6 +113,18 @@ check "queue for it" sh -c "(sleep 1; $PB unlock gpu --session smoke-a) & PB_LOC
 check "the waiter holds it now" sh -c "$PB locks | grep -q 'smoke-b.*next'"
 check "force lets go" "$PB" unlock gpu --force
 check "no locks left" sh -c "$PB locks | grep -q 'no locks held'"
+# A hard end is not renewed by the holder's calls, or by asking again; without one the same calls do renew.
+check "a lock with a hard end" "$PB" lock hard --ttl 5s --max 5s --session smoke-a
+check "a lock without one" "$PB" lock soft --ttl 5s --session smoke-a
+for _ in 1 2 3; do sleep 2; PB_SESSION=smoke-a "$PB" locks >/dev/null; [ "$_" = 1 ] && "$PB" lock hard --ttl 5s --max 1h --session smoke-a >/dev/null; done
+check "the hard end came" sh -c "! $PB locks | grep -q '^hard'"
+check "the other was renewed" sh -c "$PB locks | grep -q '^soft'"
+check "let go of it" "$PB" unlock soft --session smoke-a
+check "taking it again notes the old one ran out" "$PB" lock hard --session smoke-b
+check "and let go" "$PB" unlock hard --session smoke-b
+check "the lock log" sh -c "$PB locks --log > $WORK/locklog; grep -q 'unlock *gpu .*held' $WORK/locklog && grep -q 'forced *gpu' $WORK/locklog && grep -q 'smoke-b.*waited' $WORK/locklog && grep -Eq 'expired *hard .*held 0.1' $WORK/locklog || { cat $WORK/locklog; false; }"
+check "a steps hand-off needs a step" sh -c "! $PB ask --kind steps --title 'no steps' --question q"
+check "with one it is taken" "$PB" ask --kind steps --title 'one step' --step 'do this|it works'
 cat >"$WORK/r1.md" <<'MD'
 ---
 title: Smoke research
