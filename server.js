@@ -28,7 +28,7 @@ const { createResearch } = require('./lib/research');
 const { createLocks } = require('./lib/locks');
 const { createProcedures } = require('./lib/procedures');
 
-const VERSION = '1.24.0';
+const VERSION = '1.25.0';
 const ROOT = __dirname;
 const PORT = Number(process.env.PB_PORT || 4780);
 const HOST = process.env.PB_HOST || '0.0.0.0';
@@ -45,7 +45,7 @@ const PROJECTS_DIR = path.join(DATA, 'projects');
 const MAX_BODY = 200 * 1024 * 1024;
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const HANDOFF_KINDS = ['choice', 'text', 'look', 'steps', 'info', 'message'];
+const HANDOFF_KINDS = ['choice', 'text', 'look', 'steps', 'info', 'message', 'reply'];
 const STEP_STATES = ['good', 'blocked', 'work'];
 
 fs.mkdirSync(PROJECTS_DIR, { recursive: true });
@@ -851,11 +851,21 @@ function upsertTask(proj, body, actor, { create = true, update = true } = {}) {
 // Hand-offs
 
 const HANDOFF_FIELDS = ['kind', 'title', 'question', 'context', 'choices', 'default', 'media', 'steps', 'lane', 'order',
-	'visible', 'source', 'ref', 'tags', 'task', 'procedure'];
+	'visible', 'source', 'ref', 'tags', 'task', 'procedure', 'priority'];
 
 function validateHandoff(rec) {
 	if (!HANDOFF_KINDS.includes(rec.kind)) {
 		throw httpError(400, `kind must be one of ${HANDOFF_KINDS.join(', ')}`);
+	}
+	// A reply card answers a message from the user, so only the server makes one (replyTo is not a field a write can set).
+	if (rec.kind === 'reply' && !rec.replyTo) {
+		throw httpError(400, 'a reply card is made when the user asks for a reply, or by pb reply <message id> "<text>": it cannot be posted as a hand-off');
+	}
+	if (rec.priority !== undefined && rec.priority !== 'high') {
+		if (rec.priority) {
+			throw httpError(400, 'priority is "high" or left out');
+		}
+		delete rec.priority;
 	}
 	if (rec.choices !== undefined) {
 		if (!Array.isArray(rec.choices)) {
@@ -1242,7 +1252,10 @@ function answerHandoff(proj, rawId, body) {
 		throw httpError(404, `no hand-off ${id}`);
 	}
 	const rec = { ...existing };
-	// Messages: the user may change what they sent until Claude has read it.
+	if (rec.kind === 'reply' && !rec.repliedAt) {
+		throw httpError(409, 'this card has no reply on it yet, so there is nothing to answer');
+	}
+	// Messages: the user may change what they sent until a session has read it.
 	if (rec.kind === 'message') {
 		if (rec.ackedAt && rec.ackedAt >= (rec.userUpdatedAt || '')) {
 			throw httpError(409, 'This message has already been read, so it can no longer be changed: send a new one');
@@ -1316,6 +1329,14 @@ function answerHandoff(proj, rawId, body) {
 	proj.handoffs.set(id, rec);
 	saveRecord(proj, 'handoffs', rec);
 	logEvent(proj, { type: 'handoff', action: 'answer', actor: 'user', id, record: rec });
+	// An edited message: its reply card quotes the new words.
+	const card = rec.kind === 'message' && rec.reply ? proj.handoffs.get(rec.reply) : null;
+	if (card && !card.repliedAt && card.context !== quoteOf(rec)) {
+		const quoted = { ...card, context: quoteOf(rec), updated: rec.updated, version: card.version + 1 };
+		proj.handoffs.set(card.id, quoted);
+		saveRecord(proj, 'handoffs', quoted);
+		logEvent(proj, { type: 'handoff', action: 'update', actor: 'board', id: card.id, record: quoted });
+	}
 	automations.noteAnswerOnTask(proj, rec, existing);
 	return rec;
 }
@@ -1325,6 +1346,11 @@ function ackHandoff(proj, rawId, body) {
 	const existing = proj.handoffs.get(id);
 	if (!existing) {
 		throw httpError(404, `no hand-off ${id}`);
+	}
+	// The user ticked "Needs a reply": the message is not dealt with until its card has the reply.
+	const owed = existing.kind === 'message' && existing.reply ? proj.handoffs.get(existing.reply) : null;
+	if (owed && !owed.repliedAt && !owed.withdrawnAt) {
+		throw httpError(409, `the user asked for a reply to this message, on card H${owed.num}: answer it with pb reply H${existing.num} "<answer>" (that acknowledges the message too). If you cannot answer yet, say so first: pb reply H${existing.num} --holding "<what you are doing, what may delay it>". A pb without pb reply is older than 1.25.0: pb upgrade`);
 	}
 	const rec = { ...existing, ackedAt: now(), ackNote: body.note ? String(body.note) : existing.ackNote || '' };
 	if (body.hide) {
@@ -1374,7 +1400,86 @@ function withdrawHandoffs(proj, body, actor) {
 	return out;
 }
 
-// What the user has said that Claude has not acknowledged yet.
+// The card a reply to a message goes on. Made at once when the user asks for a reply (so they see where the answer
+// will land, and the session is told its id), or by the first pb reply to a message sent without that.
+function quoteOf(msg) {
+	const said = String(msg.question || '').trim();
+	return said ? `You wrote: ${said.length > 600 ? `${said.slice(0, 600)}…` : said}` : 'You sent pictures.';
+}
+
+function makeReplyCard(proj, msg) {
+	let id = `reply-to-${msg.id}`.slice(0, 100);
+	for (let n = 2; proj.handoffs.has(id); n++) {
+		id = `${`reply-to-${msg.id}`.slice(0, 100)}-${n}`;
+	}
+	const at = now();
+	const card = {
+		id, kind: 'reply', title: `Reply to H${msg.num}`, question: '',
+		context: quoteOf(msg),
+		visible: true, order: Date.now(), created: at, updated: at, version: 1, replyTo: msg.id, replyToNum: msg.num,
+		...(msg.lane ? { lane: msg.lane } : {}), ...(msg.priority ? { priority: msg.priority } : {}),
+	};
+	card.num = proj.handoffNum = (proj.handoffNum || 0) + 1;
+	proj.handoffs.set(id, card);
+	saveRecord(proj, 'handoffs', card);
+	logEvent(proj, { type: 'handoff', action: 'create', actor: 'board', id, record: card });
+	const linked = { ...msg, reply: id, replyNum: card.num, updated: at, version: msg.version + 1 };
+	proj.handoffs.set(msg.id, linked);
+	saveRecord(proj, 'handoffs', linked);
+	logEvent(proj, { type: 'handoff', action: 'update', actor: 'board', id: msg.id, record: linked });
+	return card;
+}
+
+// A session answers a message from the user on its reply card: `holding` says an answer is coming and what may delay
+// it; without it this is the answer, which also acknowledges the message. The id is the message's or the card's.
+function replyHandoff(proj, rawId, body, actor) {
+	const id = handoffKey(proj, rawId);
+	const h = proj.handoffs.get(id);
+	if (!h) {
+		throw httpError(404, `no hand-off ${id}`);
+	}
+	if (h.kind !== 'message' && h.kind !== 'reply') {
+		throw httpError(400, `${id} is a "${h.kind}" hand-off: pb reply answers a message from the user (its id, or its reply card's)`);
+	}
+	const text = String(body.text || '').trim();
+	const media = Array.isArray(body.media) ? body.media.filter((m) => m && typeof m.url === 'string').slice(0, 20).map((m) => ({ url: m.url, kind: mediaKind(m), caption: String(m.caption || '').slice(0, 200) })) : [];
+	if (!text && !media.length) {
+		throw httpError(400, 'a reply needs text (or media)');
+	}
+	const msg = h.kind === 'message' ? h : proj.handoffs.get(h.replyTo);
+	let card = h.kind === 'reply' ? h : h.reply ? proj.handoffs.get(h.reply) : null;
+	if (!card) {
+		card = makeReplyCard(proj, msg);
+	}
+	if (hasAnswer(card)) {
+		throw httpError(409, `the user has already answered the reply on H${card.num}: read it in pb inbox, and ask anything new with pb ask`);
+	}
+	const at = now();
+	const rec = { ...card, updated: at, version: card.version + 1 };
+	if (body.holding) {
+		if (card.repliedAt) {
+			throw httpError(409, `H${card.num} already has its reply: a holding note comes before it`);
+		}
+		rec.holding = { text, at };
+	} else {
+		rec.question = text;
+		rec.repliedAt = at;
+		rec.choices = [{ label: 'Got it', detail: '' }];
+		if (media.length) {
+			rec.media = media;
+		}
+	}
+	proj.handoffs.set(card.id, rec);
+	saveRecord(proj, 'handoffs', rec);
+	logEvent(proj, { type: 'handoff', action: 'update', actor, id: card.id, record: rec });
+	const latest = msg ? proj.handoffs.get(msg.id) : null;
+	if (!body.holding && latest && handoffState(latest) !== 'acted') {
+		ackHandoff(proj, latest.id, { note: `replied on H${rec.num}` });
+	}
+	return { ...rec, state: handoffState(rec) };
+}
+
+// What the user has said that no session has acknowledged yet. High priority first, then oldest first.
 function inboxOf(proj) {
 	const out = [];
 	for (const h of proj.handoffs.values()) {
@@ -1383,7 +1488,8 @@ function inboxOf(proj) {
 			out.push(h);
 		}
 	}
-	return out.sort((a, b) => (a.userUpdatedAt < b.userUpdatedAt ? -1 : 1));
+	const high = (h) => (h.priority === 'high' ? 0 : 1);
+	return out.sort((a, b) => high(a) - high(b) || (a.userUpdatedAt < b.userUpdatedAt ? -1 : 1));
 }
 
 function handoffState(h) {
@@ -1396,6 +1502,10 @@ function handoffState(h) {
 	}
 	if (h.kind === 'info') {
 		return h.ackedAt ? 'acted' : 'pending';
+	}
+	// A reply card waits on a session until it has the reply; from then on it is a question like any other.
+	if (h.kind === 'reply' && !h.repliedAt) {
+		return 'answered';
 	}
 	if (!h.userUpdatedAt || !isComplete(h)) {
 		return 'pending';
@@ -2517,6 +2627,13 @@ async function route(req, res) {
 						proj.handoffs.delete(hid);
 						deleteRecordFile(proj, 'handoffs', hid);
 						logEvent(proj, { type: 'handoff', action: 'delete', actor, id: hid });
+						// A message deleted before anyone read it takes its empty reply card with it.
+						const card = h.kind === 'message' && h.reply ? proj.handoffs.get(h.reply) : null;
+						if (card && !card.repliedAt) {
+							proj.handoffs.delete(card.id);
+							deleteRecordFile(proj, 'handoffs', card.id);
+							logEvent(proj, { type: 'handoff', action: 'delete', actor, id: card.id });
+						}
 						return send(res, 200, { deleted: hid });
 					}
 				}
@@ -2527,6 +2644,12 @@ async function route(req, res) {
 				if (id && c === 'ack' && method === 'POST') {
 					return send(res, 200, ackHandoff(proj, id, await readBody(req)));
 				}
+				if (id && c === 'reply' && method === 'POST') {
+					if (actor === 'user') {
+						throw httpError(403, 'a reply is a session\'s answer to the user: the user writes a message, or answers on the card');
+					}
+					return send(res, 200, replyHandoff(proj, id, await readBody(req), actor));
+				}
 			}
 			if (b === 'message' && method === 'POST') {
 				userOnly(actor);
@@ -2536,7 +2659,17 @@ async function route(req, res) {
 				if (!body.text && !media.length) {
 					throw httpError(400, 'text or media required');
 				}
-				const rec = upsertHandoff(proj, { kind: 'message', title: 'Message from the user', question: String(body.text || ''), lane: body.lane, visible: true, ...(media.length ? { media } : {}) }, 'user');
+				const high = body.priority === 'high';
+				let rec = upsertHandoff(proj, { kind: 'message', title: 'Message from the user', question: String(body.text || ''), lane: body.lane, visible: true, ...(media.length ? { media } : {}), ...(high ? { priority: 'high' } : {}) }, 'user');
+				// "Needs a reply": the card the answer will land on is made now, and the message names it.
+				if (body.reply) {
+					makeReplyCard(proj, rec);
+					rec = proj.handoffs.get(rec.id);
+				}
+				// High priority does not wait for the quiet minute or Tell sessions: working sessions hear at their next step.
+				if (high) {
+					wakeWaiters(proj);
+				}
 				return send(res, 201, rec);
 			}
 			// The page's "Tell sessions": wake every pb wait now, with the whole inbox, and let the answers through to

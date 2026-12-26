@@ -248,6 +248,27 @@ check "half a set" sh -c "\"$PB\" inbox > \"$WORK/inbox1\"; ! grep -q ' set (ste
 curl -fsS -X POST "$BASE/api/projects/demo/handoffs/set/answer" -H "$J" -H 'X-PB-Actor: user' -d '{"step":1,"state":"good"}' >/dev/null
 check "the whole set" "$PB" inbox
 has "is in the inbox" " set (steps)"
+# A message that needs a reply: its card is made at once, ack waits for the reply, and pb reply puts it on the card.
+check "a message that needs a reply" sh -c "curl -fsS -X POST $BASE/api/projects/demo/message -H 'Content-Type: application/json' -H 'X-PB-Actor: user' -d '{\"text\":\"when is it ready?\",\"reply\":true,\"priority\":\"high\"}' > \"$WORK/msg.json\""
+MID=$(sed -n 's/.*"id": "\(message[^"]*\)".*/\1/p' "$WORK/msg.json" | head -1)
+RN=$(sed -n 's/.*"replyNum": \([0-9][0-9]*\).*/\1/p' "$WORK/msg.json")
+check "its reply card is made at once" sh -c "curl -fsS $BASE/api/projects/demo/handoffs/H$RN | grep -q '\"kind\": \"reply\"'"
+check "high priority comes first in the inbox, with the card to reply on" sh -c "\"$PB\" inbox | head -1 | grep -q 'HIGH PRIORITY, reply wanted on H$RN'"
+check "ack waits for the reply" sh -c "! \"$PB\" ack $MID"
+check "a holding note" "$PB" reply "$MID" --holding "building, ten minutes"
+check "is on the card" sh -c "curl -fsS $BASE/api/projects/demo/handoffs/H$RN | grep -q 'building, ten minutes'"
+check "the reply is still owed" sh -c "! \"$PB\" ack $MID"
+check "the reply" "$PB" reply "$MID" "ready at five"
+has "acknowledges the message" "the message is acknowledged"
+check "the message has left the inbox" sh -c "! \"$PB\" inbox | grep -q ' $MID '"
+check "the card now waits on the user" sh -c "curl -fsS $BASE/api/projects/demo/handoffs/H$RN | grep -q '\"state\": \"pending\"'"
+check "the user answers the reply" curl -fsS -X POST -H 'Content-Type: application/json' -H 'X-PB-Actor: user' -d '{"answer":"Got it","note":"thanks"}' "$BASE/api/projects/demo/handoffs/H$RN/answer"
+check "which comes to the inbox" sh -c "\"$PB\" inbox | grep -q 'H$RN reply-to-'"
+check "and is acknowledged" "$PB" ack "H$RN"
+check "a plain message" sh -c "curl -fsS -X POST $BASE/api/projects/demo/message -H 'Content-Type: application/json' -H 'X-PB-Actor: user' -d '{\"text\":\"fyi\"}' > \"$WORK/plain.json\""
+PN=$(sed -n 's/.*"num": \([0-9][0-9]*\).*/\1/p' "$WORK/plain.json")
+check "can be replied to as well" "$PB" reply "H$PN" "noted"
+check "a session cannot post a reply card" sh -c "! \"$PB\" ask --kind reply --title x --question y"
 check "hook install" "$PB" hook install
 check "settings written" grep -q '"command": "pb hook"' "$WORK/repo/.claude/settings.local.json"
 

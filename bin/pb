@@ -12,7 +12,7 @@ const crypto = require('crypto');
 const { execFileSync, spawn, spawnSync } = require('child_process');
 
 // Bump on every change: the server reads this line to publish the version (GET /api/pb), and pb upgrade compares it.
-const VERSION = '1.24.0';
+const VERSION = '1.25.0';
 
 // Where pb self-update looks: the latest published release, which has pb and pb.sha256 attached. Drafts and pre-releases
 // are not offered.
@@ -400,6 +400,12 @@ paths the board stores (pb add --file) are relative to the marker's folder.
   pb handoffs withdraw <id>... [--note <text>]   withdraw hand-offs that no longer apply: unanswered ones are hidden and
          | --all-pending [--before <date>]       moved to the finished list (answered ones are skipped: pb ack those)
   pb inbox [--json]                 what the user answered or said that you have not acknowledged
+  pb reply <message> "<text>" [--holding] [--media <file>[::caption]]...
+                                    answer a message from the user on a card of its own (the message's id or H12). When the
+                                    user ticked "Needs a reply" the card is already on their page and pb inbox says so: answer
+                                    at once if you can; if not, first pb reply <message> --holding "<what you are doing, what
+                                    may delay it>", then the answer. The answer acknowledges the message; the user's reaction
+                                    to it (Got it, or more words) comes back through pb inbox
   pb ack <id>... [--note <text>] [--hide] [--to-task <task>] | pb ack --all
                                     mark answers as acted on. --to-task writes the answer into that task's log and acks
                                     it in one step (all or nothing); --all acks the whole inbox
@@ -474,7 +480,7 @@ Depending on other projects (no registration needed; see ${BASE}/deps):
 // Flags that never take a value, so "pb deps --strict engine/83" keeps the ref.
 // How many of a task's newest log entries `pb task` shows when the task has a summary.
 const TASK_LOG_TAIL = 10;
-const BOOLEAN_FLAGS = new Set(['all', 'all-pending', 'archived', 'brief', 'check', 'clear', 'dry-run', 'force', 'fresh', 'full', 'here', 'hidden', 'hide', 'history', 'json', 'local', 'meta', 'no-browser', 'no-convert', 'no-webhook', 'quiet', 'raw', 'record', 'remove', 'reopen', 'short', 'strict', 'toc', 'unseen', 'until-change', 'verbose', 'wait', 'yes']);
+const BOOLEAN_FLAGS = new Set(['all', 'all-pending', 'archived', 'brief', 'check', 'clear', 'dry-run', 'force', 'fresh', 'full', 'here', 'hidden', 'hide', 'history', 'holding', 'json', 'local', 'meta', 'no-browser', 'no-convert', 'no-webhook', 'quiet', 'raw', 'record', 'remove', 'reopen', 'short', 'strict', 'toc', 'unseen', 'until-change', 'verbose', 'wait', 'yes']);
 
 function args(argv) {
 	const out = { _: [] };
@@ -2049,9 +2055,23 @@ function handoffLines(h) {
 		: [h.answer, h.note ? `note: ${h.note}` : ''].filter((x) => x !== undefined && x !== null && String(x).trim()).join(' | ');
 	// In the inbox with nothing left in it: the user cleared the answer.
 	const withdrawn = h.state === 'answered' && h.kind !== 'message' && !ans.trim() && !(h.replyMedia || []).length;
-	out.push(`[${withdrawn || h.withdrawnAt ? 'withdrawn' : h.kind === 'message' && h.state === 'answered' ? 'new' : h.state || ''}] ${handoffRef(h)} (${h.kind}${h.lane ? `, ${h.lane}` : ''}${h.task ? `, task ${h.task}` : ''}${h.visible === false ? ', hidden' : ''}${h.stale ? ', stale: pending a long time' : ''}${h.state === 'pending' && h.created ? `, asked ${ago(h.created)}` : ''}): ${h.title || h.question}`);
+	const owed = h.kind === 'reply' && !h.repliedAt && !h.withdrawnAt;
+	out.push(`[${owed ? 'reply owed' : withdrawn || h.withdrawnAt ? 'withdrawn' : h.kind === 'message' && h.state === 'answered' ? 'new' : h.state || ''}] ${handoffRef(h)} (${h.kind}${h.priority === 'high' ? ', HIGH PRIORITY' : ''}${h.kind === 'message' && h.reply ? `, reply wanted on ${h.replyNum ? `H${h.replyNum}` : h.reply}` : ''}${h.lane ? `, ${h.lane}` : ''}${h.task ? `, task ${h.task}` : ''}${h.visible === false ? ', hidden' : ''}${h.stale ? ', stale: pending a long time' : ''}${h.state === 'pending' && h.created ? `, asked ${ago(h.created)}` : ''}): ${h.title || h.question}`);
 	if (h.kind === 'message' && h.question) {
 		out.push(`    message: ${String(h.question).replace(/\n/g, '\n             ')}`);
+	}
+	const me = h.num ? `H${h.num}` : h.id;
+	if (h.priority === 'high' && h.state === 'answered') {
+		out.push('    HIGH PRIORITY: the user wants this before your other work. Stop at the next safe point and deal with it now.');
+	}
+	// The user ticked "Needs a reply": the card is already on their page, waiting.
+	if (h.kind === 'message' && h.reply && h.state === 'answered') {
+		out.push(`    reply wanted: the user is watching card ${h.replyNum ? `H${h.replyNum}` : h.reply} for your answer. If you can answer now: pb reply ${me} "<answer>" (it acknowledges`);
+		out.push(`      this message). If not, say so at once so they know an answer is coming: pb reply ${me} --holding "<what you are doing, what`);
+		out.push(`      may delay it>", then pb reply ${me} "<answer>" as soon as you have it. pb ack is refused until the reply is on the card.`);
+	}
+	if (owed) {
+		out.push(`    the user is waiting for a reply to ${h.replyToNum ? `H${h.replyToNum}` : h.replyTo} on this card${h.holding ? ` (holding note sent ${ago(h.holding.at)}: ${h.holding.text})` : ''}: pb reply ${me} "<answer>"`);
 	}
 	if (ans.trim()) {
 		out.push(`    answer: ${ans}`);
@@ -2514,7 +2534,7 @@ async function hookWatch() {
 						st.told[h.id] = h.userUpdatedAt;
 					}
 					saveHookState(session, st);
-					const list = fresh.map((h) => `${handoffRef(h)} (${h.kind || 'hand-off'}${h.task ? `, task ${h.task}` : ''})`).join(', ');
+					const list = fresh.map((h) => `${handoffRef(h)} (${h.kind || 'hand-off'}${h.priority === 'high' ? ', HIGH PRIORITY' : ''}${h.reply ? ', reply wanted' : ''}${h.task ? `, task ${h.task}` : ''})`).join(', ');
 					process.stderr.write(`Project Boards watcher (pb hook watch, in this session's Claude Code hooks): the user has answered or written on the board of project ${slug} while this session was idle: ${list}. ` +
 						'Run `pb inbox` now and act on what it shows (the user\'s questions and requests come before other work), record it on the board, and `pb ack <id>` each once acted on.\n');
 					process.exitCode = 2;
@@ -4490,6 +4510,22 @@ async function main() {
 				await api('POST', `/api/projects/${enc(slug)}/handoffs/${enc(id)}/ack`, { note: typeof o.note === 'string' ? o.note : '', hide: !!o.hide });
 				console.log(`acknowledged ${id}`);
 			}
+			return;
+		}
+		case 'reply': {
+			// pb reply <message> "<text>": the answer to a message from the user, on its reply card. --holding: not the answer
+			// yet, but word that one is coming and what may delay it.
+			const [id, ...words] = o._;
+			const text = words.join(' ').trim();
+			if (!id || (!text && !o.media)) {
+				die('pb reply <message id or H12> "<text>" [--holding] [--media <file>[::caption]]...');
+			}
+			const slug = await resolveProject(o);
+			const media = o.holding ? [] : await uploadSpecs(slug, mediaSpecs(list(o.media), o.caption), o);
+			const r = await api('POST', `/api/projects/${enc(slug)}/handoffs/${enc(id)}/reply`, { text, holding: !!o.holding, media });
+			console.log(o.holding
+				? `holding note is on H${r.num}: the user can see an answer is coming. pb reply ${id} "<answer>" as soon as you have it`
+				: `replied on H${r.num} (${r.id}); the message is acknowledged. The user's answer to it, if any, comes to pb inbox`);
 			return;
 		}
 		case 'hook':

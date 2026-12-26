@@ -106,18 +106,25 @@ duplicate, else `completed`. A project waiting on a dropped task is told so inst
 | `stepAnswers` | `{"<index>": {state: good|blocked|work|null, note, at}}` | Per-step answers (`steps`). |
 | `answeredAt`, `userUpdatedAt` | time | When the user last answered or edited a note. Clearing everything removes `answeredAt` and moves `userUpdatedAt`. |
 | `ackedAt`, `ackNote` | time, string | When a session acknowledged it, and what it said. |
+| `priority` | `high` | On a message the user ticked High priority for, and on its reply card. |
+| `reply`, `replyNum` | string, number | On a message: the id and short number of its reply card. |
+| `replyTo`, `replyToNum` | string, number | On a reply card: the message it answers. |
+| `holding` | `{text, at}` | On a reply card: the session's note that an answer is coming and what may delay it. |
+| `repliedAt` | time | On a reply card: when the reply (its `question`) was put on it. |
 | `created`, `updated`, `version` | | Bookkeeping. |
 
 Kinds: `choice` (buttons + note), `text` (typed answer + note), `look` (media + buttons + note; must have media),
 `steps` (hands-on checklist, each step good / blocked / needs work + note), `info` (a notice; Dismiss hides it),
-`message` (written by the user from the page's message box).
+`message` (written by the user from the page's message box), `reply` (the card a session answers a message on: made by
+the server when the user ticks Needs a reply, or by the first `pb reply`; once it has the reply it is answered like a
+`choice` with one button, Got it).
 
 ### Derived state and the inbox
 
 | State | When | Where on the page |
 |---|---|---|
 | `pending` | the user has not answered, or has cleared everything they said (for `info`: not acknowledged) | Waiting for you |
-| `answered` | `userUpdatedAt` is set and later than `ackedAt` (or there is no `ackedAt`); a `message` until acknowledged | Answered: not picked up yet |
+| `answered` | `userUpdatedAt` is set and later than `ackedAt` (or there is no `ackedAt`); a `message` until acknowledged; a `reply` card until it has its reply | Answered: not picked up yet |
 | `acted` | `ackedAt` is at or after `userUpdatedAt` | Done |
 
 **Inbox** = every hand-off with `userUpdatedAt` later than `ackedAt`. An answer changed after a session acknowledged it

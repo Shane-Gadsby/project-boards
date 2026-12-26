@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.25.0 (2026-12-26)
+
+Two tickboxes under **Send message** (task 80):
+
+- **Needs a reply.** The message gets a reply card at once ("Reply to H12"), shown beside it, and the session is told
+  the card's id and that it must answer there: straight away if it can, or first with a note of what may delay it
+  (`pb reply <message> --holding "..."`, shown on the card as "A session is on it"), then with the answer
+  (`pb reply <message> "..."`). `pb ack` on such a message is refused until the reply is on the card. The reply moves
+  the card to Waiting for you, with a Got it button and room to say more, which goes back to the session's inbox.
+- **High priority.** The message goes to working sessions at once, comes first in `pb inbox`, and tells the session to
+  put it before its other work.
+- **`pb reply`** works on any message from the user: one sent without Needs a reply gets its card when the session replies.
+
 ## 1.24.0 (2026-12-26)
 
 - **Hand-offs have short ids** (task 78). Each has a number, shown as `H12` before its title on the page (also when the
