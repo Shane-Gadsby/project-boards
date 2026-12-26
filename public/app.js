@@ -541,6 +541,10 @@ function handoffState(h) {
 	if (h.kind === 'info') {
 		return h.ackedAt ? 'acted' : 'pending';
 	}
+	// A reply card waits on a session until it has the reply (server.js has the same rule).
+	if (h.kind === 'reply' && !h.repliedAt) {
+		return 'answered';
+	}
 	if (!h.userUpdatedAt || !isComplete(h)) {
 		return 'pending';
 	}
@@ -695,7 +699,9 @@ function renderHandoffs() {
 	const visible = all.filter((h) => h.visible !== false);
 	const byOrder = (a, b) => (a.order || 0) - (b.order || 0) || idCompare(a.id, b.id);
 	const waiting = visible.filter((h) => h.state === 'pending').sort(byOrder);
-	const answered = all.filter((h) => h.state === 'answered').sort((a, b) => (a.userUpdatedAt < b.userUpdatedAt ? 1 : -1));
+	// A reply card still waiting for its reply has no answer of the user's: it sorts by when it was made, beside its message.
+	const sentAt = (h) => h.userUpdatedAt || h.created || '';
+	const answered = all.filter((h) => h.state === 'answered').sort((a, b) => (sentAt(a) < sentAt(b) ? 1 : -1));
 	const filter = $('#done-filter').value.trim().toLowerCase();
 	const matches = (h) => !filter || JSON.stringify([h.id, handoffRef(h), h.title, h.question, h.answer, h.note]).toLowerCase().includes(filter);
 	// A search also covers the finished hand-offs the board did not load: searchActed fetches them into state.handoffs.
@@ -755,6 +761,9 @@ function renderHandoffs() {
 }
 
 function statusLine(h) {
+	if (h.kind === 'reply' && !h.repliedAt) {
+		return `<div class="status-line">${h.holding ? 'The reply itself is still to come' : 'Waiting for a session to reply'}; asked ${ago(h.created)}</div>`;
+	}
 	if (h.kind === 'message') {
 		const edited = h.edited ? ` (edited ${ago(h.edited)})` : '';
 		return h.state === 'acted' ? `<div class="status-line ok">Read ${ago(h.ackedAt)}${edited}${h.ackNote ? `: ${esc(h.ackNote)}` : ''}</div>` : `<div class="status-line">Sent ${ago(h.created || h.userUpdatedAt)}${edited}; not read yet, so you can still edit or delete it</div>`;
@@ -780,7 +789,9 @@ function statusLine(h) {
 
 function renderHandoffCard(h) {
 	const n = el(`<article class="card ${h.state} ${h.kind === 'message' ? 'message' : ''}"></article>`);
-	const meta = [h.kind !== 'choice' ? `<span class="tag">${esc(h.kind)}</span>` : '', h.lane ? `<span class="tag">${esc((lanes().find((l) => l.id === h.lane) || {}).name || h.lane)}</span>` : '',
+	const replyCard = h.kind === 'message' && h.reply ? state.handoffs.get(h.reply) : null;
+	const meta = [h.kind !== 'choice' ? `<span class="tag">${esc(h.kind)}</span>` : '', h.priority === 'high' ? '<span class="tag high">high priority</span>' : '',
+		h.kind === 'message' && h.reply ? `<span class="tag" title="The reply to this message goes on that card">reply on ${esc(replyCard && handoffRef(replyCard) ? handoffRef(replyCard) : h.replyNum ? `H${h.replyNum}` : 'its card')}</span>` : '', h.lane ? `<span class="tag">${esc((lanes().find((l) => l.id === h.lane) || {}).name || h.lane)}</span>` : '',
 		h.source ? `<span>${esc(h.source)}</span>` : '', `<span>${esc(ago(h.created))}</span>`,
 		h.task ? `<span class="tag">task #${esc(h.task)}</span>` : '', isStaleHandoff(h) ? `<span class="tag stale" title="Waiting on you since ${esc(ago(h.updated || h.created))}">stale</span>` : ''].filter(Boolean).join('');
 	const title = esc(h.title || (h.kind === 'message' ? 'Message' : h.question));
@@ -789,6 +800,9 @@ function renderHandoffCard(h) {
 		html += `<div class="question">${esc(h.question)}</div>`;
 	} else if (h.question && h.kind === 'message') {
 		html += `<div class="question">${esc(h.question)}</div>`;
+	}
+	if (h.kind === 'reply' && !h.repliedAt && h.holding) {
+		html += `<div class="holding">A session is on it (${esc(ago(h.holding.at))}): ${esc(h.holding.text)}</div>`;
 	}
 	if (h.context) {
 		html += `<div class="context">${esc(h.context)}</div>`;
@@ -829,7 +843,9 @@ function renderHandoffCard(h) {
 		});
 	}
 
-	if (h.kind === 'choice' || h.kind === 'look') {
+	// A reply card with its reply on it is answered like a choice: Got it, and a note to say more.
+	const replied = h.kind === 'reply' && h.repliedAt;
+	if (h.kind === 'choice' || h.kind === 'look' || replied) {
 		const box = el('<div class="choices"></div>');
 		for (const c of h.choices || []) {
 			const isDefault = h.default && c.label === h.default;
@@ -842,7 +858,7 @@ function renderHandoffCard(h) {
 			box.append(b);
 		}
 		n.append(box);
-		n.append(noteBox(h, 'note', 'Note (optional; paste or drop images here too)'));
+		n.append(noteBox(h, 'note', replied ? 'Say more (optional; paste or drop images here too)' : 'Note (optional; paste or drop images here too)'));
 	} else if (h.kind === 'text') {
 		n.append(noteBox(h, 'answer', 'Your answer'));
 		n.append(noteBox(h, 'note', 'Note (optional; paste or drop images here too)'));
@@ -865,7 +881,7 @@ function renderHandoffCard(h) {
 		$('button', row).addEventListener('click', () => api('PATCH', P(`/handoffs/${encodeURIComponent(h.id)}`), { visible: false }).catch(alert));
 		n.append(row);
 	}
-	if (['choice', 'look', 'text', 'steps'].includes(h.kind)) {
+	if (['choice', 'look', 'text', 'steps'].includes(h.kind) || replied) {
 		// Images pasted or dropped into any of the card's boxes: sent with the reply, shown (and removable) here.
 		const strip = el(`<div class="media message-media reply-media" data-h="${esc(h.id)}" hidden></div>`);
 		n.append(strip);
@@ -2640,8 +2656,11 @@ $('#message-send').addEventListener('click', async (e) => {
 		if (!ta.value.trim() && !media.length) {
 			return;
 		}
-		await api('POST', P('/message'), { text: ta.value.trim(), media });
+		await api('POST', P('/message'), { text: ta.value.trim(), media, reply: $('#message-reply').checked, ...($('#message-high').checked ? { priority: 'high' } : {}) });
 		ta.value = '';
+		// Per message, so the next one is not high priority (or owed a reply) by accident.
+		$('#message-reply').checked = false;
+		$('#message-high').checked = false;
 		for (const m of messageMedia.splice(0)) {
 			URL.revokeObjectURL(m.preview);
 		}

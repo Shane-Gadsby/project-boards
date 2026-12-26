@@ -116,9 +116,10 @@ column (unless locked); `statusLocked: false` unlocks and re-derives. See [data-
 | DELETE | `{p}/handoffs/{id}` | | `{deleted: id}` |
 | POST | `{p}/handoffs/withdraw` | `{ids: [...]}` or `{allPending: true, before?: date}`, `note?` | `{withdrawn: [ids], skipped: [{id, why}]}`. Hand-offs nobody has answered get `withdrawnAt`, `ackedAt`, `ackNote` and `visible: false`, so they read as `acted`; answered ones are skipped. Info notes are not taken by `allPending` |
 | POST | `{p}/handoffs/{id}/answer` | the user's answer: `{answer?, note?}` (`answer: null` clears it), for steps `{step: <index>, state?: "good"\|"blocked"\|"work"\|null, note?}`, or `{clear: true}` for all of it. With nothing left the hand-off is `pending` again and stays in the inbox until acknowledged | the hand-off; always recorded as the user |
-| POST | `{p}/handoffs/{id}/ack` | `{note?, hide?}` | the hand-off; sets `ackedAt` (and `ackNote`; `hide` sets `visible: false`) |
-| POST | `{p}/message` | `{text, lane?}` | 201 a `message` hand-off from the user |
-| GET | `{p}/inbox` | | hand-offs whose `userUpdatedAt` is later than their `ackedAt`, oldest first |
+| POST | `{p}/handoffs/{id}/ack` | `{note?, hide?}` | the hand-off; sets `ackedAt` (and `ackNote`; `hide` sets `visible: false`). 409 for a message whose reply card has no reply yet |
+| POST | `{p}/handoffs/{id}/reply` | `{text, holding?, media?}`; `id` is a message's or its reply card's | the reply card. A session's answer to a message from the user: with `holding` only a note that an answer is coming, otherwise the reply (which acknowledges the message). Makes the card if the message has none. 403 for the user |
+| POST | `{p}/message` | `{text, lane?, media?, reply?, priority?: "high"}` | 201 a `message` hand-off from the user. `reply: true` also makes its reply card now (the message's `reply`, `replyNum`); `priority: "high"` lets it through to working sessions at once |
+| GET | `{p}/inbox` | | hand-offs whose `userUpdatedAt` is later than their `ackedAt`: high priority first, then oldest first |
 | GET | `{p}/wait` | `?timeout=<s>` (1-3600, default 600), `&fresh=1` | `{woke, timeout?, inbox}`. Answers at once when the inbox is not empty (unless `fresh=1`); otherwise holds the request until the user answers or writes something in this project, or the timeout passes, sending a space every 15 s meanwhile so proxies keep it open (leading whitespace is valid JSON). |
 
 Validation: `kind` must be `choice`, `text`, `look`, `steps`, `info` or `message`; `choices` become `{label, detail}`,

@@ -32,6 +32,14 @@ A yellow **banner** under the top bar is a one-line message from the project (se
 The box at the top sends a free-text message to the project's sessions. It lands in the project's inbox like an
 answer, and shows under "Answered" until a session reads it, then under "Done" with the session's reply note if it left one.
 
+Two tickboxes sit under **Send message**, and both clear after each send:
+
+- **Needs a reply**: a reply card ("Reply to H12") is made at once and shown beside your message. The session is told it
+  must answer on that card, or say there straight away what is holding it up; that note shows on the card as "A session
+  is on it". When the reply arrives the card moves to Waiting for you: press **Got it**, or say more in the note.
+- **High priority**: sessions are told at once (as with Tell sessions now) and asked to put the message before their
+  other work. The message and its reply card carry a red "high priority" tag.
+
 ### Waiting for you
 
 Questions a session has posted and you have not answered yet. If the project has **lanes** (for example one per test PC),

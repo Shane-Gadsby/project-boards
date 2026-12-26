@@ -44,10 +44,14 @@
 	<section id="tab-handoffs" class="tabpane" hidden>
 		<div class="message-box">
 			<div class="message-compose">
-				<textarea id="message-text" rows="2" placeholder="Message this project's sessions (it lands in the project's inbox). Paste or drop images here too."></textarea>
+				<textarea id="message-text" rows="3" placeholder="Message this project's sessions (it lands in the project's inbox). Paste or drop images here too."></textarea>
 				<div id="message-media" class="media message-media" hidden></div>
 			</div>
-			<button id="message-send" class="primary" title="Send to the project's inbox (Ctrl+Enter)">Send message</button>
+			<div class="message-actions">
+				<button id="message-send" class="primary" title="Send to the project's inbox (Ctrl+Enter)">Send message</button>
+				<label class="message-opt" title="A card for the reply is made at once. The session must answer on it, or say there what is holding it up."><input type="checkbox" id="message-reply"> Needs a reply</label>
+				<label class="message-opt" title="Sessions are told at once and put this before their other work."><input type="checkbox" id="message-high"> High priority</label>
+			</div>
 		</div>
 		<h2 class="section-title">Waiting for you <span class="count" id="count-waiting"></span></h2>
 		<div id="waiting" class="lanes"></div>
