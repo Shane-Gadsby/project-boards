@@ -1,6 +1,6 @@
 'use strict';
 // Project Boards page. Plain script, no build step. Everything the user does is sent with X-PB-Actor: user, which is
-// what puts it in the project's inbox for Claude.
+// what puts it in the project's inbox for its sessions.
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -29,6 +29,16 @@ const state = {
 
 function esc(s) {
 	return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// Who wrote a log entry. Entries from before 1.24.0 say "claude" (or "claude (ci)" for a limited token).
+function who(actor) {
+	return String(actor ?? '').replace(/^claude\b/, 'session');
+}
+
+// A hand-off's short id (H12), for naming it in a message. Older servers gave none.
+function handoffRef(h) {
+	return h.num ? `H${h.num}` : '';
 }
 
 function el(html) {
@@ -512,7 +522,7 @@ function hasAnswer(h) {
 }
 
 // Answered in full: a hands-on set (several questions in one hand-off) only once every step has an answer, so it is not
-// sent to Claude, or shown as answered, after the first one. Keep in step with isComplete() in server.js.
+// sent to the sessions, or shown as answered, after the first one. Keep in step with isComplete() in server.js.
 function isComplete(h) {
 	if (h.kind === 'steps' && (h.steps || []).length) {
 		return h.steps.every((_, i) => h.stepAnswers && h.stepAnswers[i] && h.stepAnswers[i].state);
@@ -675,7 +685,7 @@ function renderHandoffs() {
 		return;
 	}
 	const all = [...state.handoffs.values()].map((h) => ({ ...h, state: handoffState(h) }));
-	// An edit of a message that Claude has read (or that is gone) meanwhile can no longer be saved.
+	// An edit of a message that a session has read (or that is gone) meanwhile can no longer be saved.
 	for (const key of [...state.drafts.keys()].filter((k) => k.endsWith(':edit'))) {
 		const h = state.handoffs.get(key.slice(0, -5));
 		if (!h || handoffState(h) !== 'answered') {
@@ -687,7 +697,7 @@ function renderHandoffs() {
 	const waiting = visible.filter((h) => h.state === 'pending').sort(byOrder);
 	const answered = all.filter((h) => h.state === 'answered').sort((a, b) => (a.userUpdatedAt < b.userUpdatedAt ? 1 : -1));
 	const filter = $('#done-filter').value.trim().toLowerCase();
-	const matches = (h) => !filter || JSON.stringify([h.id, h.title, h.question, h.answer, h.note]).toLowerCase().includes(filter);
+	const matches = (h) => !filter || JSON.stringify([h.id, handoffRef(h), h.title, h.question, h.answer, h.note]).toLowerCase().includes(filter);
 	// A search also covers the finished hand-offs the board did not load: searchActed fetches them into state.handoffs.
 	const acted = all.filter((h) => h.state === 'acted' && matches(h))
 		.sort((a, b) => ((a.ackedAt || '') < (b.ackedAt || '') ? 1 : -1));
@@ -723,7 +733,7 @@ function renderHandoffs() {
 		const bn = $('.busy', lane);
 		bn.hidden = !b;
 		const when = b ? [b.since ? `since ${ago(b.since)}` : '', b.expires ? `runs out in ${untilTime(b.expires)}` : ''].filter(Boolean).join(', ') : '';
-		bn.textContent = b ? `${b.session ? `Claude (${b.session})` : 'Claude'} is using this: ${b.text}${when ? ` (${when})` : ''}. Please leave it alone.` : '';
+		bn.textContent = b ? `${b.session ? `Session ${b.session}` : 'A session'} is using this: ${b.text}${when ? ` (${when})` : ''}. Please leave it alone.` : '';
 		const cards = $('.cards', lane);
 		renderKeyed(cards, items, (h) => h.id, (h) => `${h.version}:${h.state}:${isStaleHandoff(h)}`, renderHandoffCard);
 		if (items.length === 0) {
@@ -736,7 +746,7 @@ function renderHandoffs() {
 
 	renderKeyed($('#answered'), answered, (h) => h.id, (h) => `${h.version}:${h.state}`, renderHandoffCard);
 	if (!answered.length) {
-		$('#answered').replaceChildren(el('<div class="none">Nothing waiting on Claude.</div>'));
+		$('#answered').replaceChildren(el('<div class="none">Nothing waiting to be picked up.</div>'));
 	}
 	$('#count-answered').textContent = answered.length ? `(${answered.length})` : '';
 	const shown = acted.slice(0, ACTED_SHOWN);
@@ -747,23 +757,23 @@ function renderHandoffs() {
 function statusLine(h) {
 	if (h.kind === 'message') {
 		const edited = h.edited ? ` (edited ${ago(h.edited)})` : '';
-		return h.state === 'acted' ? `<div class="status-line ok">Claude has read this ${ago(h.ackedAt)}${edited}${h.ackNote ? `: ${esc(h.ackNote)}` : ''}</div>` : `<div class="status-line">Sent ${ago(h.created || h.userUpdatedAt)}${edited}; Claude has not read it yet, so you can still edit or delete it</div>`;
+		return h.state === 'acted' ? `<div class="status-line ok">Read ${ago(h.ackedAt)}${edited}${h.ackNote ? `: ${esc(h.ackNote)}` : ''}</div>` : `<div class="status-line">Sent ${ago(h.created || h.userUpdatedAt)}${edited}; not read yet, so you can still edit or delete it</div>`;
 	}
 	if (h.state === 'acted') {
-		return `<div class="status-line ok">Claude picked this up ${ago(h.ackedAt)}${h.ackNote ? `: ${esc(h.ackNote)}` : ''}</div><div class="status-line">Changing or clearing this tells Claude again.</div>`;
+		return `<div class="status-line ok">Picked up ${ago(h.ackedAt)}${h.ackNote ? `: ${esc(h.ackNote)}` : ''}</div><div class="status-line">Changing or clearing this tells the sessions again.</div>`;
 	}
 	if (h.state === 'answered') {
-		return `<div class="status-line">Answered ${ago(h.userUpdatedAt)}; Claude has not picked it up yet (you can still change or clear it)</div>`;
+		return `<div class="status-line">Answered ${ago(h.userUpdatedAt)}; not picked up yet (you can still change or clear it)</div>`;
 	}
 	if (h.kind === 'steps' && hasAnswer(h)) {
 		const steps = (h.steps || []).length;
 		const done = (h.steps || []).filter((_, i) => h.stepAnswers && h.stepAnswers[i] && h.stepAnswers[i].state).length;
-		// Claude acted on it before: a change after that reaches Claude at once (see inboxOf in server.js).
+		// A session acted on it before: a change after that reaches the sessions at once (see inboxOf in server.js).
 		const told = h.ackedAt && h.userUpdatedAt > h.ackedAt;
-		return `<div class="status-line">${done} of ${steps} steps answered. ${told ? 'Claude is told about this change.' : 'This goes to Claude once every step has an answer.'}</div>`;
+		return `<div class="status-line">${done} of ${steps} steps answered. ${told ? 'The sessions are told about this change.' : 'This is sent once every step has an answer.'}</div>`;
 	}
 	if (h.userUpdatedAt && (!h.ackedAt || h.userUpdatedAt > h.ackedAt)) {
-		return `<div class="status-line">You cleared your answer ${ago(h.userUpdatedAt)}; Claude has not seen that yet</div>`;
+		return `<div class="status-line">You cleared your answer ${ago(h.userUpdatedAt)}; no session has seen that yet</div>`;
 	}
 	return '';
 }
@@ -774,7 +784,7 @@ function renderHandoffCard(h) {
 		h.source ? `<span>${esc(h.source)}</span>` : '', `<span>${esc(ago(h.created))}</span>`,
 		h.task ? `<span class="tag">task #${esc(h.task)}</span>` : '', isStaleHandoff(h) ? `<span class="tag stale" title="Waiting on you since ${esc(ago(h.updated || h.created))}">stale</span>` : ''].filter(Boolean).join('');
 	const title = esc(h.title || (h.kind === 'message' ? 'Message' : h.question));
-	let html = `<h4><button type="button" class="collapse" aria-expanded="true" title="Collapse to the title"></button><span class="htitle">${title}</span>${h.kind === 'message' && h.question ? `<span class="hshort">${esc(h.question.split('\n').find((l) => l.trim()) || '')}</span>` : ''}</h4><div class="meta">${meta}</div>`;
+	let html = `<h4><button type="button" class="collapse" aria-expanded="true" title="Collapse to the title"></button>${handoffRef(h) ? `<button type="button" class="hid" title="Hand-off ${handoffRef(h)}: click to copy this id, to name it in a message or to a session">${handoffRef(h)}</button>` : ''}<span class="htitle">${title}</span>${h.kind === 'message' && h.question ? `<span class="hshort">${esc(h.question.split('\n').find((l) => l.trim()) || '')}</span>` : ''}</h4><div class="meta">${meta}</div>`;
 	if (h.question && h.title) {
 		html += `<div class="question">${esc(h.question)}</div>`;
 	} else if (h.question && h.kind === 'message') {
@@ -864,11 +874,11 @@ function renderHandoffCard(h) {
 		}
 		renderAttachments(strip, replyList(h.id), (list) => replyChanged(h.id, list));
 		// Typed text is a draft until Send (or Ctrl+Enter): leaving the box does not send it or move the card.
-		const row = el(`<div class="actions">${hasAnswer(h) ? '<button type="button" class="clear">Clear answer</button>' : ''}<button type="button" class="primary send-reply" title="Send what you typed to Claude (Ctrl+Enter)">Send</button></div>`);
+		const row = el(`<div class="actions">${hasAnswer(h) ? '<button type="button" class="clear">Clear answer</button>' : ''}<button type="button" class="primary send-reply" title="Send what you typed (Ctrl+Enter)">Send</button></div>`);
 		$('.clear', row)?.addEventListener('click', () => clearAnswer(h));
 		$('.send-reply', row).addEventListener('click', () => sendDrafts(h.id));
 		n.append(row);
-		n.append(el('<div class="unsent" hidden>Not sent yet: Claude sees this once you press Send.</div>'));
+		n.append(el('<div class="unsent" hidden>Not sent yet: it goes to the project once you press Send.</div>'));
 	}
 	if (h.kind === 'message' && h.state === 'answered') {
 		messageEditing(n, h);
@@ -877,6 +887,11 @@ function renderHandoffCard(h) {
 	updateUnsent(n, h.id);
 	setCollapsed(n, isCollapsed(h.id));
 	$('h4', n).addEventListener('click', (e) => {
+		// The id copies itself and leaves the card as it is.
+		if (e.target.closest('.hid')) {
+			copyText(handoffRef(h), e.target.closest('.hid'));
+			return;
+		}
 		// The title row is the toggle; a text selection in it is not a click.
 		if (!e.target.closest('.collapse') && String(getSelection())) {
 			return;
@@ -931,8 +946,8 @@ function setCollapsed(n, on) {
 	b.setAttribute('aria-label', b.title);
 }
 
-// A message Claude has not read yet can be changed or deleted. While editing, the draft {text, media} lives in
-// state.drafts under "<id>:edit", so a re-render (or Claude reading it meanwhile) does not lose it.
+// A message no session has read yet can be changed or deleted. While editing, the draft {text, media} lives in
+// state.drafts under "<id>:edit", so a re-render (or a session reading it meanwhile) does not lose it.
 function messageEditing(n, h) {
 	const key = `${h.id}:edit`;
 	const draft = state.drafts.get(key);
@@ -944,7 +959,7 @@ function messageEditing(n, h) {
 			rerenderCard(h.id);
 		});
 		$('.delete-message', row).addEventListener('click', async () => {
-			if (!confirm('Delete this message? Claude has not read it yet, so it will never see it.')) {
+			if (!confirm('Delete this message? It has not been read yet, so no session will ever see it.')) {
 				return;
 			}
 			try {
@@ -1134,7 +1149,7 @@ function noteBox(h, field, placeholder, current) {
 }
 
 function clearAnswer(h) {
-	if (!confirm('Clear your answer and notes on this hand-off? It goes back to Waiting, and Claude is told.')) {
+	if (!confirm('Clear your answer and notes on this hand-off? It goes back to Waiting, and the sessions are told.')) {
 		return;
 	}
 	for (const key of [...state.drafts.keys()]) {
@@ -1331,7 +1346,7 @@ async function openTask(id, refresh = false) {
 	// standing in for the rest.
 	const shownEntries = entries.filter((l) => state.logHidden || !l.hidden);
 	const cutAt = state.logAll ? 0 : Math.max(0, shownEntries.length - LOG_SHOWN);
-	const log = shownEntries.slice(cutAt).map((l) => `<div class="logrow${l.hidden ? ' is-hidden' : ''}" data-entry="${esc(l.id || '')}"><span class="logtext">${esc(new Date(l.at).toLocaleString())} &middot; ${esc(l.by)}: ${esc(l.text)}${l.edited ? ` <span class="hint">(edited ${esc(ago(l.edited))})</span>` : ''}${l.hidden ? ' <span class="hint">(hidden)</span>' : ''}</span>${l.id ? `<span class="logact"><button type="button" class="link" data-act="edit">edit</button><button type="button" class="link" data-act="hide">${l.hidden ? 'unhide' : 'hide'}</button><button type="button" class="link" data-act="remove">remove</button></span>` : ''}</div>`).join('');
+	const log = shownEntries.slice(cutAt).map((l) => `<div class="logrow${l.hidden ? ' is-hidden' : ''}" data-entry="${esc(l.id || '')}"><span class="logtext">${esc(new Date(l.at).toLocaleString())} &middot; ${esc(who(l.by))}: ${esc(l.text)}${l.edited ? ` <span class="hint">(edited ${esc(ago(l.edited))})</span>` : ''}${l.hidden ? ' <span class="hint">(hidden)</span>' : ''}</span>${l.id ? `<span class="logact"><button type="button" class="link" data-act="edit">edit</button><button type="button" class="link" data-act="hide">${l.hidden ? 'unhide' : 'hide'}</button><button type="button" class="link" data-act="remove">remove</button></span>` : ''}</div>`).join('');
 	const logTools = [cutAt ? `<button type="button" class="link" id="log-earlier">Show ${cutAt} earlier entr${cutAt === 1 ? 'y' : 'ies'}</button>` : '',
 		hiddenCount ? `<button type="button" class="link" id="log-hidden">${state.logHidden ? 'Hide' : 'Show'} ${hiddenCount} hidden entr${hiddenCount === 1 ? 'y' : 'ies'}</button>` : ''].filter(Boolean).join(' ');
 	const summary = `<div class="summary"><div class="summary-head"><strong>Summary</strong> <button type="button" class="link" id="edit-summary">${t.summary ? 'edit' : 'add a summary'}</button></div>${t.summary ? `<div class="md">${md(t.summary)}</div>` : '<p class="hint">Where it stands, what was decided, what is left: read before the log.</p>'}</div>`;
@@ -1509,7 +1524,7 @@ async function init() {
 	if (!slug) {
 		$('#tab-handoffs').hidden = true;
 		$('#empty').hidden = false;
-		$('#empty').innerHTML = `No projects yet. Add one from the menu, or give a Claude session <code>${esc(location.origin + BASE)}/enrol</code>.`;
+		$('#empty').innerHTML = `No projects yet. Add one from the menu, or give a session <code>${esc(location.origin + BASE)}/enrol</code>.`;
 		return;
 	}
 	await selectProject(slug);
@@ -1654,7 +1669,7 @@ async function openReport(id) {
 function renderReportPane() {
 	const pane = $('#report-pane');
 	if (!state.report) {
-		pane.replaceChildren(el('<div class="none doc-empty">Pick a report on the left.<br>Reports come from builds out in the world (crash reports, diagnostics, a tester’s notes). They arrive on an ingest key, which can only add reports to this project and can read nothing. Claude sessions read them with <code>pb reports</code>.</div>'));
+		pane.replaceChildren(el('<div class="none doc-empty">Pick a report on the left.<br>Reports come from builds out in the world (crash reports, diagnostics, a tester’s notes). They arrive on an ingest key, which can only add reports to this project and can read nothing. Sessions read them with <code>pb reports</code>.</div>'));
 		return;
 	}
 	const r = state.report;
@@ -1721,7 +1736,7 @@ async function reportAction(act) {
 $('#report-filter').addEventListener('input', debounce(renderReportList, 100));
 $('#report-status').addEventListener('change', renderReportList);
 
-// Ingest keys, in Project settings: made and rotated here, and by a Claude session with pb key new.
+// Ingest keys, in Project settings: made and rotated here, and by a session with pb key new.
 async function renderKeys() {
 	const box = $('#keys-table');
 	try {
@@ -1793,11 +1808,11 @@ function docRawUrl(id, version) {
 }
 
 function byWhom(actor) {
-	return actor === 'user' ? 'you' : actor || '';
+	return actor === 'user' ? 'you' : who(actor);
 }
 
-// The user edited it and Claude has not read it since (pb inbox lists these).
-function unseenByClaude(d) {
+// The user edited it and no session has read it since (pb inbox lists these).
+function unseenBySession(d) {
 	return d.userUpdatedAt && (!d.seenAt || d.userUpdatedAt > d.seenAt);
 }
 
@@ -1814,12 +1829,12 @@ function renderDocList() {
 	const nodes = docs.map((d) => {
 		const n = el(`<button type="button" class="doc-item${d.id === open ? ' active' : ''}">
 			<span class="doc-title">${esc(d.title)}</span>
-			<span class="doc-meta"><span class="tag">${esc(d.format === 'code' && d.language ? d.language : d.format)}</span>${(d.tags || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('')}${d.share ? '<span class="tag shared">shared</span>' : ''}${unseenByClaude(d) ? '<span class="tag needed">Claude has not read your edit</span>' : ''}<span>v${d.version} · ${esc(ago(d.updated))} · ${esc(byWhom(d.updatedBy))}</span></span>
+			<span class="doc-meta"><span class="tag">${esc(d.format === 'code' && d.language ? d.language : d.format)}</span>${(d.tags || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('')}${d.share ? '<span class="tag shared">shared</span>' : ''}${unseenBySession(d) ? '<span class="tag needed">Your edit has not been read yet</span>' : ''}<span>v${d.version} · ${esc(ago(d.updated))} · ${esc(byWhom(d.updatedBy))}</span></span>
 		</button>`);
 		n.addEventListener('click', () => openDoc(d.id));
 		return n;
 	});
-	$('#doc-list').replaceChildren(...(nodes.length ? nodes : [el(`<div class="none">${state.docs.size ? 'No doc matches.' : 'No docs yet. Make one with New doc; Claude sessions add them with <code>pb doc put &lt;file&gt;</code>.'}</div>`)]));
+	$('#doc-list').replaceChildren(...(nodes.length ? nodes : [el(`<div class="none">${state.docs.size ? 'No doc matches.' : 'No docs yet. Make one with New doc; sessions add them with <code>pb doc put &lt;file&gt;</code>.'}</div>`)]));
 }
 
 async function openDoc(id, version = null) {
@@ -1874,7 +1889,7 @@ function renderDocPane() {
 		return; // the editor stays as the user left it
 	}
 	if (!state.doc) {
-		pane.replaceChildren(el(`<div class="none doc-empty">Pick a doc on the left, or make one with <strong>New doc</strong>.<br>Docs are documents for this project: specs, reports, notes, diagrams (SVG), pages (HTML), data (JSON, CSV). Claude sessions write them with <code>pb doc put</code>; you can edit them here and present or share them.</div>`));
+		pane.replaceChildren(el(`<div class="none doc-empty">Pick a doc on the left, or make one with <strong>New doc</strong>.<br>Docs are documents for this project: specs, reports, notes, diagrams (SVG), pages (HTML), data (JSON, CSV). Sessions write them with <code>pb doc put</code>; you can edit them here and present or share them.</div>`));
 		return;
 	}
 	const d = state.doc.record;
@@ -2531,7 +2546,7 @@ function addImages(list, files, onChange) {
 	return images.length;
 }
 
-// Thumbnails of `list` in `box`, each with a label that can be renamed (it goes to Claude as the image's caption, e.g.
+// Thumbnails of `list` in `box`, each with a label that can be renamed (it goes with the image as its caption, e.g.
 // "Before" and "After") and a remove button.
 function renderAttachments(box, list, onChange) {
 	box.hidden = list.length === 0;
@@ -2539,7 +2554,7 @@ function renderAttachments(box, list, onChange) {
 	const active = box.contains(document.activeElement) && document.activeElement.matches('input.caption') ? document.activeElement : null;
 	const keep = active ? { i: Number(active.dataset.i), s: active.selectionStart, e: active.selectionEnd } : null;
 	box.replaceChildren(...list.map((m, i) => {
-		const f = el(`<figure class="${m.url ? '' : 'uploading'}"><img src="${esc(m.preview)}" alt="${esc(m.name)}"><figcaption><input class="caption" data-i="${i}" maxlength="200" title="Label for this image (Claude sees it)" aria-label="Label for this image"><span class="hint">${m.url ? '' : 'Uploading…'}</span></figcaption><button type="button" class="remove" title="Remove this image" aria-label="Remove this image">&times;</button></figure>`);
+		const f = el(`<figure class="${m.url ? '' : 'uploading'}"><img src="${esc(m.preview)}" alt="${esc(m.name)}"><figcaption><input class="caption" data-i="${i}" maxlength="200" title="Label for this image (sent with it as its caption)" aria-label="Label for this image"><span class="hint">${m.url ? '' : 'Uploading…'}</span></figcaption><button type="button" class="remove" title="Remove this image" aria-label="Remove this image">&times;</button></figure>`);
 		const input = $('input.caption', f);
 		input.value = m.name;
 		input.addEventListener('input', () => {

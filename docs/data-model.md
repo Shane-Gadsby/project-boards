@@ -42,7 +42,7 @@ character outside `A-Za-z0-9._-` replaced by `_`.
 | `maxSubagents` | 0-10 | Sub-agents a session may run at once (default 0). |
 | `lanes` | `[{id, name}]` | Hand-off columns; empty for one list. |
 | `banner` | string | One line under the top bar. |
-| `busy` | `{"<lane>|all": {text, since}}` | "Claude is using this" strips. |
+| `busy` | `{"<lane>|all": {text, since}}` | "A session is using this" strips. |
 | `created`, `updated`, `version` | | Bookkeeping. |
 
 `project-boards` is created at start if missing: the board's own project (format requests).
@@ -90,10 +90,11 @@ duplicate, else `completed`. A project waiting on a dropped task is told so inst
 | Field | Type | Meaning |
 |---|---|---|
 | `id` | string | Made from the title when omitted (`fog-default`, `fog-default-2`...). |
+| `num` | number | The short number, given by the server in the order hand-offs are made. Shown as `H12` on the card and in `pb`, and `H12` works wherever an id does. Hand-offs from before 1.24.0 get theirs when the server first loads them. |
 | `kind` | `choice` \| `text` \| `look` \| `steps` \| `info` \| `message` | See below. |
 | `title`, `question`, `context` | string | What is asked and why. |
 | `choices` | `[{label, detail}]` | Buttons (`choice`, `look`). |
-| `default` | string | The label Claude will go with if the user accepts defaults. |
+| `default` | string | The label the session will go with if the user accepts defaults. |
 | `media` | `[{url, kind: image|video, caption}]` | Screenshots and videos (`look`). URLs are usually `/media/<slug>/<file>`; imported history may have an empty URL. |
 | `steps` | `[{do, expect}]` | The checklist (`steps`). |
 | `lane` | string | Lane id, if the project has lanes. |
@@ -104,7 +105,7 @@ duplicate, else `completed`. A project waiting on a dropped task is told so inst
 | `note` | string | The user's note. |
 | `stepAnswers` | `{"<index>": {state: good|blocked|work|null, note, at}}` | Per-step answers (`steps`). |
 | `answeredAt`, `userUpdatedAt` | time | When the user last answered or edited a note. Clearing everything removes `answeredAt` and moves `userUpdatedAt`. |
-| `ackedAt`, `ackNote` | time, string | When Claude acknowledged it, and what it said. |
+| `ackedAt`, `ackNote` | time, string | When a session acknowledged it, and what it said. |
 | `created`, `updated`, `version` | | Bookkeeping. |
 
 Kinds: `choice` (buttons + note), `text` (typed answer + note), `look` (media + buttons + note; must have media),
@@ -116,10 +117,10 @@ Kinds: `choice` (buttons + note), `text` (typed answer + note), `look` (media + 
 | State | When | Where on the page |
 |---|---|---|
 | `pending` | the user has not answered, or has cleared everything they said (for `info`: not acknowledged) | Waiting for you |
-| `answered` | `userUpdatedAt` is set and later than `ackedAt` (or there is no `ackedAt`); a `message` until acknowledged | Answered: Claude has not picked these up yet |
+| `answered` | `userUpdatedAt` is set and later than `ackedAt` (or there is no `ackedAt`); a `message` until acknowledged | Answered: not picked up yet |
 | `acted` | `ackedAt` is at or after `userUpdatedAt` | Done |
 
-**Inbox** = every hand-off with `userUpdatedAt` later than `ackedAt`. An answer changed after Claude acknowledged it
+**Inbox** = every hand-off with `userUpdatedAt` later than `ackedAt`. An answer changed after a session acknowledged it
 re-enters the inbox, and so does one the user cleared: the hand-off is `pending` again but stays in the inbox, with
 nothing in it, until acknowledged, because the session may be acting on the old answer. `pb` prints these as
 `[withdrawn]`. (This replaced a `told` flag that the old artifact pages set when the user answered, which hid new

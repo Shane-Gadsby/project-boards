@@ -28,7 +28,7 @@ const { createResearch } = require('./lib/research');
 const { createLocks } = require('./lib/locks');
 const { createProcedures } = require('./lib/procedures');
 
-const VERSION = '1.23.0';
+const VERSION = '1.24.0';
 const ROOT = __dirname;
 const PORT = Number(process.env.PB_PORT || 4780);
 const HOST = process.env.PB_HOST || '0.0.0.0';
@@ -170,7 +170,39 @@ function loadAll() {
 			seq: lastSeq(dir),
 			recent: [],
 		});
+		numberHandoffs(projects.get(slug));
 	}
+}
+
+// Every hand-off has a short number beside its id (H12 on the page and in pb), so the user and a session can name one
+// in a message. Hand-offs from before 1.24.0 get theirs here, once, in the order they were made.
+function numberHandoffs(proj) {
+	let max = 0;
+	for (const h of proj.handoffs.values()) {
+		if (Number.isInteger(h.num) && h.num > max) {
+			max = h.num;
+		}
+	}
+	const key = (h) => `${h.created || ''} ${h.id}`;
+	for (const h of [...proj.handoffs.values()].filter((x) => !Number.isInteger(x.num)).sort((a, b) => (key(a) < key(b) ? -1 : 1))) {
+		h.num = ++max;
+		saveRecord(proj, 'handoffs', h);
+	}
+	proj.handoffNum = max;
+}
+
+// The id a request means: a hand-off's own id, or its short number as H12 (h12).
+function handoffKey(proj, id) {
+	const s = String(id);
+	const m = proj.handoffs.has(s) ? null : /^h(\d+)$/i.exec(s);
+	if (m) {
+		for (const h of proj.handoffs.values()) {
+			if (h.num === Number(m[1])) {
+				return h.id;
+			}
+		}
+	}
+	return s;
 }
 
 // The sequence number carries on across restarts (it used to start again at 0), so a client that keeps a copy in step
@@ -901,7 +933,7 @@ function markDone(rec, body, actor) {
 }
 
 function upsertHandoff(proj, body, actor) {
-	let id = body.id ? String(body.id) : null;
+	let id = body.id ? handoffKey(proj, body.id) : null;
 	if (id !== null && !ID_RE.test(id)) {
 		throw httpError(400, `bad hand-off id "${id}"`);
 	}
@@ -981,6 +1013,7 @@ function upsertHandoff(proj, body, actor) {
 	if (actor === 'user') {
 		rec.userUpdatedAt = now();
 	}
+	rec.num = proj.handoffNum = (proj.handoffNum || 0) + 1;
 	proj.handoffs.set(id, rec);
 	saveRecord(proj, 'handoffs', rec);
 	logEvent(proj, { type: 'handoff', action: 'create', actor, id, record: rec });
@@ -1095,6 +1128,9 @@ function runBatch(proj, ops, actor) {
 		if (!o || !KINDS.includes(o.op)) {
 			throw httpError(400, `${where}: op must be one of ${KINDS.join(', ')}`);
 		}
+		if ((o.op === 'ack' || o.op === 'handoff') && o.id !== undefined && o.id !== null) {
+			o.id = handoffKey(proj, o.id);
+		}
 		const map = o.op === 'task' || o.op === 'note' ? proj.tasks : o.op === 'ack' ? proj.handoffs : o.op === 'doc' ? proj.docs : null;
 		const rec = map && o.id !== undefined ? map.get(String(o.id)) : null;
 		if ((o.op === 'note' || o.op === 'ack') && !rec) {
@@ -1199,7 +1235,8 @@ function ownMedia(proj, list) {
 }
 
 // The user answers from the page: a choice/text answer and note, one step of a hands-on set, or `clear` for all of it.
-function answerHandoff(proj, id, body) {
+function answerHandoff(proj, rawId, body) {
+	const id = handoffKey(proj, rawId);
 	const existing = proj.handoffs.get(id);
 	if (!existing) {
 		throw httpError(404, `no hand-off ${id}`);
@@ -1208,7 +1245,7 @@ function answerHandoff(proj, id, body) {
 	// Messages: the user may change what they sent until Claude has read it.
 	if (rec.kind === 'message') {
 		if (rec.ackedAt && rec.ackedAt >= (rec.userUpdatedAt || '')) {
-			throw httpError(409, 'Claude has already read this message, so it can no longer be changed: send a new one');
+			throw httpError(409, 'This message has already been read, so it can no longer be changed: send a new one');
 		}
 		const text = body.text !== undefined ? String(body.text) : rec.question;
 		const media = body.media !== undefined ? ownMedia(proj, body.media) : rec.media || [];
@@ -1283,7 +1320,8 @@ function answerHandoff(proj, id, body) {
 	return rec;
 }
 
-function ackHandoff(proj, id, body) {
+function ackHandoff(proj, rawId, body) {
+	const id = handoffKey(proj, rawId);
 	const existing = proj.handoffs.get(id);
 	if (!existing) {
 		throw httpError(404, `no hand-off ${id}`);
@@ -1296,7 +1334,7 @@ function ackHandoff(proj, id, body) {
 	rec.version = existing.version + 1;
 	proj.handoffs.set(id, rec);
 	saveRecord(proj, 'handoffs', rec);
-	logEvent(proj, { type: 'handoff', action: 'ack', actor: 'claude', id, record: rec });
+	logEvent(proj, { type: 'handoff', action: 'ack', actor: 'session', id, record: rec });
 	return rec;
 }
 
@@ -1310,7 +1348,7 @@ function withdrawHandoffs(proj, body, actor) {
 	}
 	let targets;
 	if (Array.isArray(body.ids)) {
-		targets = body.ids.map(String);
+		targets = body.ids.map((id) => handoffKey(proj, id));
 	} else if (body.allPending) {
 		// Info notes wait for an ack, not an answer, so they are left to `pb ack`.
 		targets = [...proj.handoffs.values()].filter((h) => handoffState(h) === 'pending' && h.kind !== 'info' && (before === null || Date.parse(h.created) < before)).map((h) => h.id);
@@ -1908,11 +1946,12 @@ function scopeGate(who, method, parts) {
 	throw refuse('a full token (made by pb login) or the user signed in');
 }
 
-// What goes in a log entry's "by": claude for a plain token, "claude (ci)" for a limited one, so a log says which
+// What goes in a log entry's "by": session for a plain token, "session (ci)" for a limited one (both said "claude"
+// before 1.24.0, and old entries still do), so a log says which
 // process wrote it. Other code only ever asks whether it is "user", so a longer name changes nothing there.
 function tokenActor(who) {
 	const name = String(who.name || '').replace(/[\u0000-\u001f()]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
-	return name ? `claude (${name})` : 'claude';
+	return name ? `session (${name})` : 'session';
 }
 
 // Making and revoking limited tokens: a signed-in browser, or a full token (pb login). Never a limited token, which would
@@ -2048,7 +2087,7 @@ async function route(req, res) {
 	// Once logins are required, only a signed-in browser is the user; before that the page's header says so.
 	// A limited token is never the user, whatever header it sends, and its name goes in the logs.
 	const limited = !!(who && who.kind === 'token' && who.scopes);
-	const actor = limited ? tokenActor(who) : authMode === 'required' ? (who && who.kind === 'session' ? 'user' : 'claude') : req.headers['x-pb-actor'] === 'user' ? 'user' : 'claude';
+	const actor = limited ? tokenActor(who) : authMode === 'required' ? (who && who.kind === 'session' ? 'user' : 'session') : req.headers['x-pb-actor'] === 'user' ? 'user' : 'session';
 	scopeGate(who, method, parts);
 	// Which session is calling (pb sends it): it holds leases, and any call from it renews them.
 	const session = cleanSession(req.headers['x-pb-session']);
@@ -2160,7 +2199,7 @@ async function route(req, res) {
 					tags: ['format-request'],
 					body: `Requested by a Claude session for project \`${from}\` on ${now()}.\n\n## What is needed\n\n${String(body.description)}${sample}`,
 				}, actor);
-				upsertHandoff(sys, { kind: 'info', title: `New import format requested: ${body.name}`, question: `${from} asked for a native importer for "${body.name}". It is task #${t.id} on this project.`, source: from }, 'claude');
+				upsertHandoff(sys, { kind: 'info', title: `New import format requested: ${body.name}`, question: `${from} asked for a native importer for "${body.name}". It is task #${t.id} on this project.`, source: from }, 'session');
 				return send(res, 201, { task: t.id, project: SYSTEM_SLUG, url: `/#/${SYSTEM_SLUG}/tasks` });
 			}
 		}
@@ -2453,7 +2492,8 @@ async function route(req, res) {
 					return send(res, 200, withdrawHandoffs(proj, await readBody(req), actor));
 				}
 				if (id && !c) {
-					const h = proj.handoffs.get(id);
+					const hid = handoffKey(proj, id);
+					const h = proj.handoffs.get(hid);
 					if (method === 'GET') {
 						if (!h) {
 							throw httpError(404, `no hand-off ${id}`);
@@ -2464,20 +2504,20 @@ async function route(req, res) {
 						if (!h) {
 							throw httpError(404, `no hand-off ${id}`);
 						}
-						return send(res, 200, upsertHandoff(proj, { ...(await readBody(req)), id }, actor));
+						return send(res, 200, upsertHandoff(proj, { ...(await readBody(req)), id: hid }, actor));
 					}
 					if (method === 'DELETE') {
 						if (!h) {
 							throw httpError(404, `no hand-off ${id}`);
 						}
-						// The page deletes a message only while Claude has not read it.
+						// The page deletes a message only while no session has read it.
 						if (url.searchParams.get('ifUnread') === '1' && h.ackedAt && h.ackedAt >= (h.userUpdatedAt || '')) {
-							throw httpError(409, 'Claude has already read this message, so it can no longer be deleted');
+							throw httpError(409, 'This message has already been read, so it can no longer be deleted');
 						}
-						proj.handoffs.delete(id);
-						deleteRecordFile(proj, 'handoffs', id);
-						logEvent(proj, { type: 'handoff', action: 'delete', actor, id });
-						return send(res, 200, { deleted: id });
+						proj.handoffs.delete(hid);
+						deleteRecordFile(proj, 'handoffs', hid);
+						logEvent(proj, { type: 'handoff', action: 'delete', actor, id: hid });
+						return send(res, 200, { deleted: hid });
 					}
 				}
 				if (id && c === 'answer' && method === 'POST') {
