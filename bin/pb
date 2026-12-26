@@ -12,7 +12,7 @@ const crypto = require('crypto');
 const { execFileSync, spawn, spawnSync } = require('child_process');
 
 // Bump on every change: the server reads this line to publish the version (GET /api/pb), and pb upgrade compares it.
-const VERSION = '1.23.0';
+const VERSION = '1.24.0';
 
 // Where pb self-update looks: the latest published release, which has pb and pb.sha256 attached. Drafts and pre-releases
 // are not offered.
@@ -252,7 +252,7 @@ paths the board stores (pb add --file) are relative to the marker's folder.
   pb tokens                         the tokens made for this server (never their secrets), with what each may do
   pb token new --name <n> --scope read,tasks[,handoffs,docs] [--project <slug>]   a token for a process (git hook, CI):
                                     printed once; give it to the process as PB_TOKEN. Without --project it works in
-                                    every project. Its changes show in logs as "claude (<n>)". Needs pb login (full).
+                                    every project. Its changes show in logs as "session (<n>)". Needs pb login (full).
   pb token revoke <id>              stop a token working (only limited ones from here; the page revokes any)
   pb version [--local]              this pb's version, and whether the server has a newer one
   pb self-update [--check] [--yes]  check GitHub releases and, if the user agrees, install a newer pb
@@ -335,6 +335,8 @@ paths the board stores (pb add --file) are relative to the marker's folder.
                                     links and the newest 3 log entries; --log-tail N picks how many, --full all of them,
                                     --hidden adds hidden ones; --json the record (with a summary set, its newest 10 entries)
   pb show <id>                      a task or a hand-off, by id (pb task for tasks, the hand-off's lines otherwise)
+                                    A hand-off also answers to its short number, H12: it is on its card on the page
+                                    and before its id in pb's lists, so the user can name one (pb show H12, pb ack H12)
   pb log <task> "<text>"            add a note to a task's log (what update --note does)
   pb done <id>... ["<note>"] [--commit [sha]] [--media <file>]   close tasks, saying why, with the commit or a picture
   pb next                           the task to pick up: active ones first (with their next step), then the oldest todo
@@ -741,7 +743,7 @@ async function whoami() {
 	const me = await api('GET', '/api/auth/me');
 	const cred = credentials();
 	const line = me.signedIn ? `signed in: ${me.kind} "${me.name}" (${me.id})` : `not signed in${cred ? ` (a token is saved in ${cred.source} but the server does not accept it: pb login)` : ' (pb login)'}`;
-	const limits = me.scopes ? `\nlimited token: ${me.scopes.join(', ')}${me.onlyProject ? `, only project ${me.onlyProject}` : ', every project'}; its changes are logged as "claude (${me.name})"` : '';
+	const limits = me.scopes ? `\nlimited token: ${me.scopes.join(', ')}${me.onlyProject ? `, only project ${me.onlyProject}` : ', every project'}; its changes are logged as "session (${me.name})"` : '';
 	console.log(`${line}${limits}\nsession ${SESSION ? `"${SESSION}"` : 'none named (--session <name>, $PB_SESSION or $CLAUDE_SESSION_ID): busy lanes, slots and claims need one to say who holds them'}\nserver ${BASE} (${me.server}); logins ${me.mode}${me.mode === 'required' ? '' : me.mode === 'optional' ? ' (not required yet)' : ' (turned off)'}`);
 }
 
@@ -774,7 +776,7 @@ async function tokenCommand(o) {
 		const r = await api('POST', '/api/auth/tokens', body);
 		console.log(`${r.name} (${r.id}): ${r.scopes.join(', ')}${r.onlyProject ? `, only project ${r.onlyProject}` : ', every project'}\n\n  ${r.token}\n`);
 		console.log(`This is the only time the token is shown. Give it to the process as PB_TOKEN (a CI secret, never the repo);`);
-		console.log(`pb and curl then act as "claude (${r.name})", and the logs say so. Stop it with: pb token revoke ${r.id}`);
+		console.log(`pb and curl then act as "session (${r.name})", and the logs say so. Stop it with: pb token revoke ${r.id}`);
 		return;
 	}
 	if (sub === 'revoke' && id) {
@@ -1199,7 +1201,7 @@ async function staleCommand(o) {
 		console.log(`  task ${t.id} [${t.status}] ${t.days}d  ${t.title}${t.waitingOn ? `  (waiting on: ${t.waitingOn})` : ''}`);
 	}
 	for (const h of r.handoffs) {
-		console.log(`  hand-off ${h.id} [${h.kind}${h.lane ? `, ${h.lane}` : ''}] ${h.days}d  ${h.title}`);
+		console.log(`  hand-off ${handoffRef(h)} [${h.kind}${h.lane ? `, ${h.lane}` : ''}] ${h.days}d  ${h.title}`);
 	}
 	for (const p of procedures) {
 		console.log(`  procedure ${p.id} [${procFlag(p) || p.status}]  ${p.title}`);
@@ -1236,7 +1238,7 @@ async function searchCommand(o) {
 		return;
 	}
 	for (const x of r.results) {
-		const where = x.type === 'task' ? `task ${x.id} [${x.status}]` : x.type === 'handoff' ? `hand-off ${x.id} [${x.state}]` : x.type === 'research' ? `research ${x.id} [${x.level === 'fresh' ? `${x.ageDays} d old` : `${x.level.toUpperCase()}, checked ${x.checkedDays} d ago`}]` : `doc ${x.id}`;
+		const where = x.type === 'task' ? `task ${x.id} [${x.status}]` : x.type === 'handoff' ? `hand-off ${handoffRef(x)} [${x.state}]` : x.type === 'research' ? `research ${x.id} [${x.level === 'fresh' ? `${x.ageDays} d old` : `${x.level.toUpperCase()}, checked ${x.checkedDays} d ago`}]` : `doc ${x.id}`;
 		console.log(`${where}  ${x.title}`);
 		console.log(`    ${x.field}: ${x.match}`);
 	}
@@ -2035,6 +2037,11 @@ async function deps(o) {
 	}
 }
 
+// How a hand-off is named in a list: its short number (H12, from servers 1.24.0 on), then its id. Either works as an id.
+function handoffRef(h) {
+	return h.num ? `H${h.num} ${h.id}` : h.id;
+}
+
 function handoffLines(h) {
 	const out = [];
 	const ans = h.kind === 'steps'
@@ -2042,7 +2049,7 @@ function handoffLines(h) {
 		: [h.answer, h.note ? `note: ${h.note}` : ''].filter((x) => x !== undefined && x !== null && String(x).trim()).join(' | ');
 	// In the inbox with nothing left in it: the user cleared the answer.
 	const withdrawn = h.state === 'answered' && h.kind !== 'message' && !ans.trim() && !(h.replyMedia || []).length;
-	out.push(`[${withdrawn || h.withdrawnAt ? 'withdrawn' : h.kind === 'message' && h.state === 'answered' ? 'new' : h.state || ''}] ${h.id} (${h.kind}${h.lane ? `, ${h.lane}` : ''}${h.task ? `, task ${h.task}` : ''}${h.visible === false ? ', hidden' : ''}${h.stale ? ', stale: pending a long time' : ''}${h.state === 'pending' && h.created ? `, asked ${ago(h.created)}` : ''}): ${h.title || h.question}`);
+	out.push(`[${withdrawn || h.withdrawnAt ? 'withdrawn' : h.kind === 'message' && h.state === 'answered' ? 'new' : h.state || ''}] ${handoffRef(h)} (${h.kind}${h.lane ? `, ${h.lane}` : ''}${h.task ? `, task ${h.task}` : ''}${h.visible === false ? ', hidden' : ''}${h.stale ? ', stale: pending a long time' : ''}${h.state === 'pending' && h.created ? `, asked ${ago(h.created)}` : ''}): ${h.title || h.question}`);
 	if (h.kind === 'message' && h.question) {
 		out.push(`    message: ${String(h.question).replace(/\n/g, '\n             ')}`);
 	}
@@ -2507,7 +2514,7 @@ async function hookWatch() {
 						st.told[h.id] = h.userUpdatedAt;
 					}
 					saveHookState(session, st);
-					const list = fresh.map((h) => `${h.id} (${h.kind || 'hand-off'}${h.task ? `, task ${h.task}` : ''})`).join(', ');
+					const list = fresh.map((h) => `${handoffRef(h)} (${h.kind || 'hand-off'}${h.task ? `, task ${h.task}` : ''})`).join(', ');
 					process.stderr.write(`Project Boards watcher (pb hook watch, in this session's Claude Code hooks): the user has answered or written on the board of project ${slug} while this session was idle: ${list}. ` +
 						'Run `pb inbox` now and act on what it shows (the user\'s questions and requests come before other work), record it on the board, and `pb ack <id>` each once acted on.\n');
 					process.exitCode = 2;
@@ -4040,7 +4047,7 @@ async function main() {
 				printTaskText({ head, summary, body, log, logTotal: (log || []).length, logHidden }, o);
 				return;
 			}
-			const h = (await api('GET', `/api/projects/${enc(slug)}/handoffs?state=`)).find((x) => x.id === id);
+			const h = (await api('GET', `/api/projects/${enc(slug)}/handoffs?state=`)).find((x) => x.id === id || (x.num && `h${x.num}` === id.toLowerCase()));
 			if (!h) {
 				die(`no task or hand-off ${id} in ${slug}`);
 			}
@@ -4314,7 +4321,7 @@ async function main() {
 			}
 			const h = await api('POST', `/api/projects/${enc(slug)}/handoffs`, body);
 			// The state says whether it reached the inbox: a reused id that kept an old answer would show as answered here.
-			console.log(`hand-off ${h.id} posted (${h.kind}, ${h.state || 'pending'})${o.reopen && body.id ? ', reopened' : ''}`);
+			console.log(`hand-off ${h.id} posted (${h.num ? `H${h.num}, ` : ''}${h.kind}, ${h.state || 'pending'})${o.reopen && body.id ? ', reopened' : ''}`);
 			return;
 		}
 		case 'ask-json': {
@@ -4472,7 +4479,7 @@ async function main() {
 				for (const id of ids) {
 					const h = await api('GET', `/api/projects/${enc(slug)}/handoffs/${enc(id)}`);
 					const said = handoffLines(h).slice(1).map((l) => l.trim()).join('; ');
-					ops.push({ op: 'note', id: o['to-task'], text: `hand-off ${id} (${h.title || h.question}): ${said || 'no answer'}${typeof o.note === 'string' ? `\n${o.note}` : ''}` });
+					ops.push({ op: 'note', id: o['to-task'], text: `hand-off ${h.num ? `H${h.num}` : id} (${h.title || h.question}): ${said || 'no answer'}${typeof o.note === 'string' ? `\n${o.note}` : ''}` });
 					ops.push({ op: 'ack', id, note: typeof o.note === 'string' ? o.note : `recorded on task ${o['to-task']}`, hide: !!o.hide });
 				}
 				await api('POST', `/api/projects/${enc(slug)}/batch`, { ops }, { headers: { 'Idempotency-Key': crypto.randomUUID() } });

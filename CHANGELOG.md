@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.24.0 (2026-12-26)
+
+- **Hand-offs have short ids** (task 78). Each has a number, shown as `H12` before its title on the page (also when the
+  card is collapsed); a click copies it. `pb` prints it before the id in the inbox and its other lists, and `H12` works
+  wherever a hand-off id does: `pb show H12`, `pb ack H12`, the API routes, the Done filter and `pb search`. Hand-offs
+  made before this get their numbers when the server first starts, in the order they were made.
+- **The page says "session", not "Claude"** (task 79). Labels, hints, status lines and messages name the sessions working
+  on a project, or nobody ("Picked up 2 min ago", "Answered — not picked up yet", "Send message"). Log entries are
+  written as `session` and `session (name)` from now on; older ones are stored as `claude` and shown as `session`.
+
 ## 1.23.0 (2026-12-22)
 
 - **`pb lock --max 20m`**: a hard end for a lock. Any pb call from the holder renews a lock, so a forgotten unlock could

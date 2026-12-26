@@ -98,6 +98,16 @@ check "release the slot" "$PB" slot release --session smoke-a
 check "ask linked to a task" "$PB" ask --id lq --title "Linked" --question "ok?" --choice yes --task 1
 check "the user answers" curl -fsS -X POST -H 'Content-Type: application/json' -H 'X-PB-Actor: user' -d '{"answer":"yes"}' "$BASE/api/projects/demo/handoffs/lq/answer"
 check "the answer is in the task log" sh -c "$PB task 1 | grep -q 'was answered: yes'"
+# Hand-offs have a short number (H12) that works wherever their id does.
+HN=$(curl -fsS "$BASE/api/projects/demo/handoffs/lq" | sed -n 's/.*"num": \([0-9][0-9]*\).*/\1/p')
+check "a hand-off has a short number" test -n "$HN"
+check "pb lists it before the id" sh -c "$PB handoffs --all | grep -q 'H$HN lq '"
+check "the api takes the short number" sh -c "curl -fsS $BASE/api/projects/demo/handoffs/h$HN | grep -q '\"id\": \"lq\"'"
+check "pb show takes the short number" sh -c "$PB show H$HN | grep -q 'H$HN lq '"
+check "search finds it by the short number" sh -c "$PB search H$HN | grep -q 'H$HN lq'"
+check "ack by the short number" "$PB" ack "H$HN" --note seen
+check "which acknowledged that hand-off" sh -c "curl -fsS $BASE/api/projects/demo/handoffs/lq | grep -q '\"ackNote\": \"seen\"'"
+check "an unknown short number is a 404" sh -c "! curl -fsS $BASE/api/projects/demo/handoffs/H99999"
 check "a webhook url is kept" "$PB" set --webhook http://127.0.0.1:9/hook
 check "only http(s) webhooks" sh -c "! $PB set --webhook file:///etc/passwd"
 check "webhooks can be cleared" "$PB" set --no-webhook
@@ -234,10 +244,10 @@ check "told only once" sh -c "[ ! -s \"$WORK/hook2\" ]"
 # A hands-on set reaches the inbox only once every step has an answer.
 check "ask a set" "$PB" ask --id set --title "Set" --question "Try" --step "one|ok" --step "two|ok"
 curl -fsS -X POST "$BASE/api/projects/demo/handoffs/set/answer" -H "$J" -H 'X-PB-Actor: user' -d '{"step":0,"state":"good"}' >/dev/null
-check "half a set" sh -c "\"$PB\" inbox > \"$WORK/inbox1\"; ! grep -q '] set ' \"$WORK/inbox1\""
+check "half a set" sh -c "\"$PB\" inbox > \"$WORK/inbox1\"; ! grep -q ' set (steps)' \"$WORK/inbox1\""
 curl -fsS -X POST "$BASE/api/projects/demo/handoffs/set/answer" -H "$J" -H 'X-PB-Actor: user' -d '{"step":1,"state":"good"}' >/dev/null
 check "the whole set" "$PB" inbox
-has "is in the inbox" "] set "
+has "is in the inbox" " set (steps)"
 check "hook install" "$PB" hook install
 check "settings written" grep -q '"command": "pb hook"' "$WORK/repo/.claude/settings.local.json"
 

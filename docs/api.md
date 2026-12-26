@@ -7,7 +7,7 @@ needs `Authorization: Bearer <app token>` or the page's session cookie.
 
 ## Conventions
 
-- **Actor.** With logins required, a signed-in browser session acts as the user and everything else as Claude. Otherwise
+- **Actor.** With logins required, a signed-in browser session acts as the user and everything else as `session` (`claude` before 1.24.0; old log entries keep it). Otherwise
   a request with header `X-PB-Actor: user` acts as the user (the page sends it). What the user does is what fills the
   inbox and wakes `wait`. Hand-off imports act as `import`. Answers and messages are refused (403) unless from the user.
 - **Errors** come back as `{"error": "message"}` with 400 (bad input), 401 (login required, or a bad or revoked token),
@@ -111,7 +111,7 @@ column (unless locked); `statusLocked: false` unlocks and re-derives. See [data-
 | GET | `{p}/handoffs` | `?state=pending\|answered\|acted` | array, each with its derived `state`, sorted by `order` |
 | POST | `{p}/handoffs` | hand-off fields; `id` optional (made from the title) | 201 the hand-off |
 | POST | `{p}/handoffs/import` | `{handoffs: [...]}` or an array; may carry `answer`, `note`, `stepAnswers`, `answeredAt`, `userUpdatedAt`, `ackedAt`, `ackNote` | `{written, errors}` |
-| GET | `{p}/handoffs/{id}` | | the hand-off with `state` |
+| GET | `{p}/handoffs/{id}` | | the hand-off with `state`. Here and in every route or body that takes a hand-off id, its short number works too: `H12` (the `num` field) |
 | PATCH | `{p}/handoffs/{id}` | hand-off fields; `ifVersion` | the hand-off |
 | DELETE | `{p}/handoffs/{id}` | | `{deleted: id}` |
 | POST | `{p}/handoffs/withdraw` | `{ids: [...]}` or `{allPending: true, before?: date}`, `note?` | `{withdrawn: [ids], skipped: [{id, why}]}`. Hand-offs nobody has answered get `withdrawnAt`, `ackedAt`, `ackNote` and `visible: false`, so they read as `acted`; answered ones are skipped. Info notes are not taken by `allPending` |
@@ -179,7 +179,7 @@ Content is a string, up to 5 MB (binary files: upload as media and link them). E
 | GET | `/api/shared/{token}` | public | `{project: {slug, name}, doc: {id, title, format, language, summary, content, version, updated}}` |
 
 Fields: `id`, `title`, `format`, `language`, `summary`, `tags`, `content`, `size`, `source`, `created`, `createdBy`,
-`updated`, `updatedBy` (`user`, `claude` or `import`), `version`, `userUpdatedAt` (the user's last edit), `seenAt`
+`updated`, `updatedBy` (`user`, `session` or `import`; `claude` in entries from before 1.24.0), `version`, `userUpdatedAt` (the user's last edit), `seenAt`
 (when Claude last read or wrote it), `share` (the token, when shared). A doc is unread by Claude when
 `userUpdatedAt > seenAt`; Claude's own writes set `seenAt`.
 
@@ -303,7 +303,7 @@ Page events: `{type: "research", action: "put|checked|delete|settings", id}` and
 `GET {p}/events` is a Server-Sent Events stream for the page: first `{type: "hello", seq}`, then one event per change:
 
 ```json
-{"seq": 42, "at": "...", "type": "task|handoff|doc|report|key|project|rules|watchers|research|locks", "action": "create|update|delete|answer|ack", "actor": "user|claude|import", "id": "...", "record": {...}}
+{"seq": 42, "at": "...", "type": "task|handoff|doc|report|key|project|rules|watchers|research|locks", "action": "create|update|delete|answer|ack", "actor": "user|session|import", "id": "...", "record": {...}}
 ```
 
 A `watchers` event (`{type: "watchers", record: <neededBy map>}`) is sent when a project starts or stops waiting on

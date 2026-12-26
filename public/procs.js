@@ -1,7 +1,7 @@
 'use strict';
 // The Procedures tab: known ways of testing, shared by every project (lib/procedures.js on the server). Lists them, shows
 // one, edits it as text (the same format as `pb proc put`), and is where the user folds in or rejects the findings that
-// Claude sessions send with `pb proc note`. Plain script; uses $, el, esc, md, api, P, ago, state from app.js.
+// sessions send with `pb proc note`. Plain script; uses $, el, esc, md, api, P, ago, state from app.js.
 
 const procState = { slug: null, list: [], view: 'none', id: null, rec: null, edit: null, filter: '', notes: [], suggested: [], loading: false };
 const PROC_SECTIONS = [['useWhen', 'Use when'], ['dontUseWhen', "Don't use when"], ['prerequisites', 'Prerequisites'], ['requiredFlags', 'Required flags'],
@@ -118,7 +118,7 @@ function drawProcedureList() {
 	const waitingText = [ns ? `${ns} suggested procedure${ns === 1 ? '' : 's'}` : '', n ? `${n} finding${n === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
 	const inbox = el(`<button type="button" class="doc-item proc-inbox${procState.view === 'inbox' ? ' active' : ''}"${n + ns ? '' : ' disabled'}>
 		<span class="doc-title">${n + ns ? `${waitingText} waiting for you` : 'Nothing waiting for you'}</span>
-		<span class="doc-meta"><span>${n + ns ? 'Claude sessions suggested a procedure, or found something while using one: approve, reject or defer it' : 'Sessions suggest procedures with pb proc put, and findings with pb proc note'}</span></span></button>`);
+		<span class="doc-meta"><span>${n + ns ? 'Sessions suggested a procedure, or found something while using one: approve, reject or defer it' : 'Sessions suggest procedures with pb proc put, and findings with pb proc note'}</span></span></button>`);
 	inbox.addEventListener('click', () => {
 		procState.view = 'inbox';
 		procState.id = null;
@@ -134,7 +134,7 @@ function drawProcedureList() {
 		nodes.push(node);
 	}
 	if (!items.length) {
-		nodes.push(el(`<div class="none">${procState.list.length ? 'No procedure matches.' : 'No procedures yet. Make one with New procedure; Claude sessions add them with <code>pb proc put &lt;file&gt;</code>.'}</div>`));
+		nodes.push(el(`<div class="none">${procState.list.length ? 'No procedure matches.' : 'No procedures yet. Make one with New procedure; sessions add them with <code>pb proc put &lt;file&gt;</code>.'}</div>`));
 	}
 	$('#proc-list').replaceChildren(...nodes);
 }
@@ -166,7 +166,7 @@ function drawProcedurePane() {
 		<div class="doc-head">
 			<div class="doc-head-text"><h2>${esc(r.title)}</h2>
 				<div class="doc-meta"><code>${esc(r.id)}</code>${r.scope !== 'global' ? `<span class="tag claim">${esc(r.scope)}</span>` : '<span class="tag">global</span>'}${r.extends && r.extends !== r.id ? `<span class="tag">extends ${esc(r.extends)}</span>` : ''}${(r.tags || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('')}<span>version ${r.version} · ${esc(ago(r.updated))} by ${esc(byWhom(r.updatedBy))}</span></div>
-				<div class="doc-meta">${procStatusTag(r)}${v ? `<span>${v.ok ? 'worked' : 'broke'} for ${esc(v.by)}${v.project ? ` in ${esc(v.project)}` : ''}${v.note ? `: ${esc(v.note)}` : ''}</span>` : ''}</div>
+				<div class="doc-meta">${procStatusTag(r)}${v ? `<span>${v.ok ? 'worked' : 'broke'} for ${esc(who(v.by))}${v.project ? ` in ${esc(v.project)}` : ''}${v.note ? `: ${esc(v.note)}` : ''}</span>` : ''}</div>
 				${r.source ? `<div class="hint">Source: ${esc(r.source)}</div>` : ''}
 			</div>
 			<div class="doc-actions">
@@ -181,14 +181,14 @@ function drawProcedurePane() {
 			<div class="proc-note-actions"><button type="button" class="primary" data-act="approve">Approve</button>${r.review !== 'rejected' ? '<button type="button" data-act="reject-proc">Reject</button>' : ''}${r.review !== 'deferred' ? '<button type="button" data-act="defer-proc">Defer</button>' : ''}</div></div>` : ''}
 		${notes.length ? `<div class="doc-banner"><strong>${notes.length} finding${notes.length === 1 ? '' : 's'} waiting for you</strong>${notes.map(noteHtml).join('')}</div>` : ''}
 		<div class="doc-body format-markdown"><div class="doc-md">${PROC_SECTIONS.map(section).join('')}${checks}${PROC_AFTER.map(section).join('')}${files}</div></div>
-		${done.length ? `<details class="proc-done"><summary>${done.length} earlier finding${done.length === 1 ? '' : 's'}</summary>${done.map((n) => `<div class="hint">${esc(n.at.slice(0, 10))} ${esc(n.by)}: ${esc(n.text)} (${esc(n.status)})</div>`).join('')}</details>` : ''}
+		${done.length ? `<details class="proc-done"><summary>${done.length} earlier finding${done.length === 1 ? '' : 's'}</summary>${done.map((n) => `<div class="hint">${esc(n.at.slice(0, 10))} ${esc(who(n.by))}: ${esc(n.text)} (${esc(n.status)})</div>`).join('')}</details>` : ''}
 	</div>`));
 	pane.onclick = (e) => procClick(e).catch((err) => alert(err.message));
 }
 
 function procNoteHtml(n) {
 	return `<div class="proc-note" data-procedure="${esc(n.procedure)}" data-scope="${esc(n.scope)}" data-note="${esc(n.id)}">
-		<div class="doc-meta"><span>${esc(n.at.slice(0, 10))}</span><span>${esc(n.by)}${n.project ? ` in ${esc(n.project)}` : ''}</span>${n.title ? `<code>${esc(n.procedure)}</code>` : ''}</div>
+		<div class="doc-meta"><span>${esc(n.at.slice(0, 10))}</span><span>${esc(who(n.by))}${n.project ? ` in ${esc(n.project)}` : ''}</span>${n.title ? `<code>${esc(n.procedure)}</code>` : ''}</div>
 		<div class="proc-note-text">${esc(n.text)}</div>
 		<div class="proc-note-actions"><label>Add it to <select data-fold>${PROC_FOLD.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></label>
 			<button type="button" class="primary" data-act="fold">Fold in</button>
@@ -208,8 +208,8 @@ function drawProcedureInbox(pane) {
 		<div class="proc-note-actions"><button type="button" class="primary" data-act="approve">Approve</button><button type="button" data-act="reject-proc">Reject</button><button type="button" data-act="defer-proc">Defer</button><button type="button" data-act="open">Read it first</button></div>
 	</div>`).join('');
 	pane.replaceChildren(el(`<div class="proc-detail">${sugg.length ? `<div class="doc-head"><div class="doc-head-text"><h2>Suggested procedures</h2>
-		<div class="hint">A Claude session wrote a new procedure with <code>pb proc put</code>. Sessions can use it meanwhile, marked as a suggestion. Approve makes it a normal procedure; Reject hides it (kept, so it is not suggested again); Defer takes it off this list for now.</div></div></div>${suggHtml}` : ''}<div class="doc-head"><div class="doc-head-text"><h2>Findings waiting for you</h2>
-		<div class="hint">A Claude session found a trap or a change while using a procedure and sent it with <code>pb proc note</code>. Nothing changes a procedure until you say so: Fold in adds it as a dated line to the section you pick; Reject keeps the procedure as it is; Defer puts it aside (it stays under the procedure's earlier findings). To word it yourself, open the procedure and edit it, then reject the finding.</div></div></div>
+		<div class="hint">A session wrote a new procedure with <code>pb proc put</code>. Sessions can use it meanwhile, marked as a suggestion. Approve makes it a normal procedure; Reject hides it (kept, so it is not suggested again); Defer takes it off this list for now.</div></div></div>${suggHtml}` : ''}<div class="doc-head"><div class="doc-head-text"><h2>Findings waiting for you</h2>
+		<div class="hint">A session found a trap or a change while using a procedure and sent it with <code>pb proc note</code>. Nothing changes a procedure until you say so: Fold in adds it as a dated line to the section you pick; Reject keeps the procedure as it is; Defer puts it aside (it stays under the procedure's earlier findings). To word it yourself, open the procedure and edit it, then reject the finding.</div></div></div>
 		${notes.length ? notes.map(procNoteHtml).join('') : '<div class="none">Nothing is waiting.</div>'}</div>`));
 }
 
@@ -281,7 +281,7 @@ async function procClick(e) {
 	if (act.dataset.act === 'history') {
 		const list = await api('GET', procPath(r, `/${encodeURIComponent(r.id)}/history`));
 		$('#proc-pane').replaceChildren(el(`<div class="proc-detail"><div class="doc-head"><div class="doc-head-text"><h2>History: ${esc(r.title)}</h2></div><div class="doc-actions"><button type="button" data-act="back">Back</button></div></div>
-			<table class="access-table"><tr><th>Version</th><th>When</th><th>Who</th><th>What changed</th></tr>${list.map((h) => `<tr><td>v${h.version}</td><td>${esc(h.at.slice(0, 16).replace('T', ' '))}</td><td>${esc(h.by)}</td><td>${esc(h.note || '')}</td></tr>`).join('')}</table></div>`));
+			<table class="access-table"><tr><th>Version</th><th>When</th><th>Who</th><th>What changed</th></tr>${list.map((h) => `<tr><td>v${h.version}</td><td>${esc(h.at.slice(0, 16).replace('T', ' '))}</td><td>${esc(who(h.by))}</td><td>${esc(h.note || '')}</td></tr>`).join('')}</table></div>`));
 		$('#proc-pane').onclick = (ev) => {
 			if (ev.target.closest('[data-act="back"]')) {
 				openProcedure(r.id, true).catch(() => {});

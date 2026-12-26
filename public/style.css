@@ -175,6 +175,9 @@ main { max-width: var(--frame); margin: 0 auto; padding: var(--s6) var(--gutter)
 .card.collapsed h4 .collapse::before { content: "\25B8"; }
 .card h4 .collapse:hover { color: var(--accent); }
 .card.collapsed { padding-top: var(--s2); padding-bottom: var(--s2); align-self: start; }
+/* The short id (H12): click to copy. Sits before the title, so a collapsed card still shows it. */
+.card h4 .hid { flex: none; border: none; background: #eef0f4; color: var(--muted); font: inherit; font-size: 11px; font-weight: 600; line-height: 18px; min-height: 18px; padding: 0 6px; margin: 1px var(--s1) 0 0; border-radius: 4px; cursor: copy; font-variant-numeric: tabular-nums; }
+.card h4 .hid:hover { background: var(--accent-soft); color: var(--accent); }
 .card h4 .hshort { display: none; }
 /* A collapsed message shows the start of what was said, not just "Message from the user". */
 .card.collapsed h4:has(.hshort) .htitle { display: none; }

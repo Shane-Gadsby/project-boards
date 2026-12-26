@@ -143,7 +143,7 @@ function checkStream() {
 }
 
 load().then(() => {
-	// Signed in: follow the doc live, so a presentation updates as Claude or you save it.
+	// Signed in: follow the doc live, so a presentation updates as a session or you save it.
 	if (!shared) {
 		follow();
 		setInterval(checkStream, 10000);

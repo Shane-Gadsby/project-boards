@@ -96,7 +96,7 @@ function renderResearch() {
 		n.addEventListener('click', () => openResearch(e.id));
 		return n;
 	});
-	list.replaceChildren(...(nodes.length ? nodes : [el(`<div class="none">${research.entries.length ? 'No entry matches.' : 'Nothing here yet. Claude sessions and the research assistant add entries with <code>pb research put &lt;file&gt;</code>; New entry adds one by hand.'}</div>`)]));
+	list.replaceChildren(...(nodes.length ? nodes : [el(`<div class="none">${research.entries.length ? 'No entry matches.' : 'Nothing here yet. Sessions and the research assistant add entries with <code>pb research put &lt;file&gt;</code>; New entry adds one by hand.'}</div>`)]));
 	$('#research-warn').value = research.limits.warnDays;
 	$('#research-stale').value = research.limits.staleDays;
 	$('#badge-research').textContent = research.entries.length || '';
