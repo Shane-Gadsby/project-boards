@@ -12,7 +12,7 @@ const crypto = require('crypto');
 const { execFileSync, spawn, spawnSync } = require('child_process');
 
 // Bump on every change: the server reads this line to publish the version (GET /api/pb), and pb upgrade compares it.
-const VERSION = '1.27.0';
+const VERSION = '1.28.0';
 
 // Where pb self-update looks: the latest published release, which has pb and pb.sha256 attached. Drafts and pre-releases
 // are not offered.
@@ -296,6 +296,8 @@ paths the board stores (pb add --file) are relative to the marker's folder.
   pb res <words> [--kind <k>] [--ext <e>] [--tag <t>] [--shippable] [--limit N] [--json]   premade assets (models, textures,
                                     sounds, icons, fonts...) any project can use: best match first, one line each (10).
                                     Look here before you make, download or buy one. pb res alone: what kinds there are
+  pb res files <words> [--ext <e>] [--kind <k>] [--limit N]   the same for single files, across every pack: one line each,
+                                    with its pack, size and licence (pb res get <id> "<path>" fetches it)
   pb res show <id> [--files [<pattern>]]   one resource: what it is, its licence, its files (all of them with --files)
   pb res get <id> [<pattern>...] [--out <dir>]   download it, or only the files that match ("*.png", a folder), into ./<id>,
                                     with a SOURCE.md that carries the licence. Files already there are skipped
@@ -306,7 +308,15 @@ paths the board stores (pb add --file) are relative to the marker's folder.
                                     When the library has every one of the files already it says where, and adds nothing (--force
                                     does). Identical files are stored once, and not sent again
   pb res add <file|folder>... --id <id> [--replace]   more files for one that exists; run it again to resume an upload
-  pb res edit <id> [--title ...] [--tag ...] [any field above]   change what it says (only the user deletes: on the page)
+  pb res add --from <list.json> [--dry-run] [--skip-bad]   many at once: checks every entry, prints one table, then sends
+                                    them; run it again to carry on. The list: {"defaults": {...}, "resources": [{"files": "<path>",
+                                    "title", "kind", "licence", "id", "tags", "description", "source", "author", "family", "ship",
+                                    "licenceNote", "preview"}, ...]}, paths from the list's folder
+                                    Without --preview a picture is made here when it can be: models (Blender), sounds and fonts
+                                    (ffmpeg), EPS, AI, PDF and PSD (Ghostscript, ImageMagick). --no-preview leaves it out
+  pb res preview <id> [--file <pattern>]   make that picture again for one on the board, from all of it or the files named
+  pb res edit <id>... [--title ...] [--tag ...] [any field above]   change what it says (only the user deletes: on the page)
+                                    --family "Kenney" (also for add) puts packs that belong together on one card on the page
   pb rules                          the user's global rules (all projects): read and follow them every session
   pb procs [--tag <t>] [--match <words>] [--json]   the known ways of testing (hidden display, silent audio, real-GPU Chrome...),
                                     one line each: id, title, when to use it. Read the matching one BEFORE you run anything that
@@ -496,7 +506,7 @@ Depending on other projects (no registration needed; see ${BASE}/deps):
 // Flags that never take a value, so "pb deps --strict engine/83" keeps the ref.
 // How many of a task's newest log entries `pb task` shows when the task has a summary.
 const TASK_LOG_TAIL = 10;
-const BOOLEAN_FLAGS = new Set(['all', 'all-pending', 'archived', 'brief', 'check', 'clear', 'dry-run', 'force', 'fresh', 'full', 'here', 'hidden', 'hide', 'history', 'holding', 'json', 'local', 'meta', 'no-browser', 'no-convert', 'no-webhook', 'quiet', 'raw', 'record', 'remove', 'reopen', 'replace', 'shippable', 'short', 'strict', 'toc', 'unseen', 'until-change', 'verbose', 'wait', 'yes']);
+const BOOLEAN_FLAGS = new Set(['all', 'all-pending', 'archived', 'brief', 'check', 'clear', 'dry-run', 'force', 'fresh', 'full', 'here', 'hidden', 'hide', 'history', 'holding', 'json', 'local', 'meta', 'no-browser', 'no-convert', 'no-preview', 'no-webhook', 'quiet', 'raw', 'record', 'remove', 'reopen', 'replace', 'shippable', 'short', 'skip-bad', 'strict', 'toc', 'unseen', 'until-change', 'verbose', 'wait', 'yes']);
 
 function args(argv) {
 	const out = { _: [] };
@@ -1455,6 +1465,7 @@ async function researchCommand(o) {
 
 const kindCounts = (k) => Object.entries(k || {}).sort((a, b) => b[1] - a[1]).map(([n, c]) => `${n} ${c}`).join(', ');
 const resLicence = (name, ship) => `ship: ${ship} (${name})`;
+const resLength = (f) => (f.seconds ? `${f.seconds < 10 ? f.seconds.toFixed(1) : Math.round(f.seconds)} s  ` : '');
 const RES_CHUNK = 32 * 1024 * 1024;
 const RES_PREVIEW = '_preview.jpg';
 
@@ -1474,11 +1485,19 @@ function resMatcher(patterns) {
 
 async function inParallel(items, n, fn) {
 	const queue = [...items];
+	let failed = null;
 	await Promise.all(Array.from({ length: Math.min(n, queue.length) }, async () => {
-		while (queue.length) {
-			await fn(queue.shift());
+		while (queue.length && !failed) {
+			try {
+				await fn(queue.shift());
+			} catch (e) {
+				failed = failed || e; // the others finish the file they are on, then all stop
+			}
 		}
 	}));
+	if (failed) {
+		throw failed;
+	}
 }
 
 function sha256Of(file) {
@@ -1513,7 +1532,7 @@ function resFiles(paths) {
 	};
 	for (const p of paths) {
 		if (!fs.existsSync(p)) {
-			die(`no such file or folder: ${p}`);
+			throw new Error(`no such file or folder: ${p}`);
 		}
 		if (fs.statSync(p).isDirectory()) {
 			walk(p, '');
@@ -1521,9 +1540,10 @@ function resFiles(paths) {
 			out.push({ abs: p, rel: path.basename(p) });
 		}
 	}
-	const twice = out.find((f, i) => out.findIndex((x) => x.rel === f.rel) !== i);
+	const seen = new Set();
+	const twice = out.find((f) => seen.size === seen.add(f.rel).size);
 	if (twice) {
-		die(`two of those files would both be "${twice.rel}": add their parent folder instead`);
+		throw new Error(`two of those files would both be "${twice.rel}": add their parent folder instead`);
 	}
 	return out.map((f) => ({ ...f, size: fs.statSync(f.abs).size }));
 }
@@ -1548,7 +1568,7 @@ async function resUpload(id, f, replace, known) {
 				continue;
 			}
 			if (!r.ok) {
-				die(`${f.rel}: ${r.data && r.data.error ? r.data.error : r.status}\nWhat went up is kept. Carry on with: pb res add <the same paths> --id ${id}`);
+				throw new Error(`${f.rel}: ${r.data && r.data.error ? r.data.error : r.status}`);
 			}
 			if (r.data.done) {
 				return r.data;
@@ -1560,105 +1580,729 @@ async function resUpload(id, f, replace, known) {
 	}
 }
 
-// A small picture to know it by, when the pack has none of its own and ffmpeg is here to make one.
-function resThumb(files) {
-	const pics = files.filter((f) => /\.(png|jpe?g|webp|tga|bmp|tiff?|exr|hdr)$/i.test(f.rel));
-	if (!pics.length || pics.some((f) => /\.(png|jpe?g|webp)$/i.test(f.rel) && f.size <= 1024 * 1024) || !haveTool('ffmpeg')) {
+// ---- pictures to know a resource by, made here from what is in it -------------------------------------------------------
+
+const RES_IMAGE = /\.(png|jpe?g|webp|tga|bmp|tiff?|exr|hdr)$/i;
+const RES_HOW = {
+	model: /\.(glb|gltf|fbx|obj|blend|stl)$/i,
+	sound: /\.(wav|ogg|oga|opus|mp3|flac|m4a|aac|aiff?)$/i,
+	font: /\.(ttf|otf|ttc|woff2?)$/i,
+	flat: /\.(eps|ai|pdf|psd)$/i,
+};
+const RES_KIND_HOW = { model: 'model', animation: 'model', sound: 'sound', music: 'sound', voice: 'sound', font: 'font', vector: 'flat' };
+const RES_NEEDS = { model: 'Blender (set PB_BLENDER to its path)', sound: 'ffmpeg', font: 'ffmpeg', flat: 'Ghostscript or ImageMagick', picture: 'ffmpeg' };
+
+// A program on the PATH, without running it.
+function onPath(...names) {
+	const exts = process.platform === 'win32' ? ['.exe', '.cmd', ''] : [''];
+	for (const n of names) {
+		for (const dir of String(process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+			for (const e of exts) {
+				const at = path.join(dir, n + e);
+				if (fs.existsSync(at) && fs.statSync(at).isFile()) {
+					return at;
+				}
+			}
+		}
+	}
+	return '';
+}
+
+// Blender is often unpacked somewhere and only its menu entry knows where.
+function findBlender() {
+	const isFile = (f) => !!f && fs.existsSync(f) && fs.statSync(f).isFile();
+	const named = [process.env.PB_BLENDER, process.env.BLENDER].find(isFile) || onPath('blender');
+	if (named) {
+		return named;
+	}
+	for (const dir of [path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'applications'), '/usr/share/applications', '/var/lib/snapd/desktop/applications']) {
+		for (const f of fs.existsSync(dir) ? fs.readdirSync(dir).filter((x) => /blender.*\.desktop$/i.test(x)) : []) {
+			const m = /^Exec="?([^"%\n]*blender)"?(\s|$)/m.exec(fs.readFileSync(path.join(dir, f), 'utf8'));
+			if (m && isFile(m[1])) {
+				return m[1];
+			}
+		}
+	}
+	const win = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Blender Foundation');
+	const versions = process.platform === 'win32' && fs.existsSync(win) ? fs.readdirSync(win).sort().reverse().map((d) => path.join(win, d, 'blender.exe')) : [];
+	return ['/Applications/Blender.app/Contents/MacOS/Blender', ...versions].find(isFile) || '';
+}
+
+const magick = () => onPath('magick') || (process.platform === 'win32' ? '' : onPath('convert'));
+const ghostscript = () => onPath('gs', 'gswin64c', 'gswin32c');
+const spread = (items, n) => (items.length <= n ? items : Array.from({ length: n }, (_, k) => items[Math.floor(((k + 0.5) * items.length) / n)]));
+
+// How to picture these files: {how, pick: the ones shown, also: what those need beside them}. null: the server's own choice
+// (the first small picture among them) is as good.
+function resPlan(files, kind) {
+	const mine = files.filter((f) => !/^_preview\.\w+$/.test(f.rel));
+	const pics = mine.filter((f) => RES_IMAGE.test(f.rel));
+	const small = pics.some((f) => /\.(png|jpe?g|webp)$/i.test(f.rel) && f.size <= 1024 * 1024);
+	const of = (how) => mine.filter((f) => RES_HOW[how].test(f.rel));
+	const name = (f) => f.rel.split('/').pop();
+	const how = RES_KIND_HOW[kind] && of(RES_KIND_HOW[kind]).length ? RES_KIND_HOW[kind] : pics.length || /\.svg$/i.test(mine.map((f) => f.rel).join('\n')) ? '' : Object.keys(RES_HOW).find((h) => of(h).length) || '';
+	// The maker's own picture beats one of ours. "cover" is a word for furniture too, so it only counts away from models.
+	const own = pics.filter((f) => /\.(png|jpe?g|webp)$/i.test(f.rel)).find((f) => (how === 'model' || !how ? /preview|render|beauty|thumb/i : /preview|cover|artwork|thumb|\bbox\b/i).test(name(f)) && !/normal|rough|metal|albedo|colou?r|diffuse|height|\bao\b/i.test(name(f)));
+	if (own && how) {
+		return { how: 'picture', pick: [own], also: [] };
+	}
+	if (how === 'model') {
+		// One of each: the same model in several formats is one model, and LODs and collision shapes are not models.
+		const rank = ['glb', 'gltf', 'fbx', 'obj', 'blend', 'stl'];
+		const ext = (f) => path.extname(f.rel).slice(1).toLowerCase();
+		const byName = new Map();
+		for (const f of of('model').filter((x) => x.size < 400e6).sort((a, b) => rank.indexOf(ext(a)) - rank.indexOf(ext(b)))) {
+			const key = name(f).replace(/\.\w+$/, '').toLowerCase();
+			if (byName.has(key)) {
+				byName.get(key).others.push(f); // tried when the first will not open
+			} else {
+				byName.set(key, Object.assign(f, { others: [] }));
+			}
+		}
+		const all = [...byName.values()];
+		const main = all.filter((f) => !/(lod_?[1-9]|collision|collider|^u[cb]x_)/i.test(name(f)));
+		const best = Math.min(...(main.length ? main : all).map((f) => rank.indexOf(ext(f))));
+		const pick = spread((main.length ? main : all).filter((f) => rank.indexOf(ext(f)) === best).sort((a, b) => (a.rel < b.rel ? -1 : 1)), 9);
+		return pick.length ? { how, pick, also: [...pick.flatMap((f) => f.others), ...mine.filter((f) => RES_IMAGE.test(f.rel) || /\.(mtl|bin)$/i.test(f.rel))] } : null;
+	}
+	if (how) {
+		const seen = new Set();
+		const once = how === 'font' ? of(how).sort((a, b) => /woff/i.test(a.rel) - /woff/i.test(b.rel)).filter((f) => seen.size !== seen.add(name(f).replace(/\.\w+$/, '')).size) : of(how);
+		if (how === 'flat' && small) {
+			return null;
+		}
+		return { how, pick: spread(once, { sound: 7, font: 8, flat: 9 }[how]), also: [], count: once.length };
+	}
+	if (!pics.length || small) {
 		return null;
 	}
-	const best = pics.find((f) => /preview|render|beauty|cover|thumb/i.test(f.rel)) || pics.find((f) => /(base_?color|albedo|diff(use)?|colou?r)/i.test(f.rel)) || pics[0];
-	const out = path.join(os.tmpdir(), `pb-preview-${process.pid}.jpg`);
+	return { how: 'picture', pick: [pics.find((f) => /preview|render|beauty|cover|thumb/i.test(f.rel)) || pics.find((f) => /(base_?color|albedo|diff(use)?|colou?r)/i.test(f.rel)) || pics[0]], also: [] };
+}
+
+function runQuiet(cmd, args, dir, minutes = 2) {
+	execFileSync(cmd, args, { cwd: dir, stdio: 'ignore', timeout: minutes * 60000, maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+}
+
+// The file under a plain name in the working folder, so no tool has to be given a name with : [ % or a leading dash in it.
+function resNear(dir, abs, name) {
+	const to = path.join(dir, name);
 	try {
-		execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', path.resolve(best.abs), '-frames:v', '1', '-vf', 'scale=640:640:force_original_aspect_ratio=decrease', '-q:v', '4', out], { stdio: 'ignore' });
-		return { abs: out, rel: RES_PREVIEW, size: fs.statSync(out).size, temp: true };
+		fs.symlinkSync(path.resolve(abs), to);
 	} catch {
-		fs.rmSync(out, { force: true });
+		fs.copyFileSync(abs, to);
+	}
+	return name;
+}
+
+// Pictures and lines of text on one sheet, by ffmpeg. Without fonts to write with, the pictures alone.
+function resSheet(dir, { w, h, bg, pics = [], texts = [] }, out) {
+	const run = (withText) => {
+		const chain = pics.map((p, i) => `[${i + 1}:v]scale=${p.w}:${p.h}:force_original_aspect_ratio=decrease[p${i}]`);
+		let last = '0:v';
+		pics.forEach((p, i) => {
+			chain.push(`[${last}][p${i}]overlay=x=${p.x}+(${p.w}-w)/2:y=${p.y}+(${p.h}-h)/2[o${i}]`);
+			last = `o${i}`;
+		});
+		(withText ? texts : []).forEach((t, i) => {
+			fs.writeFileSync(path.join(dir, `t${i}.txt`), t.text);
+			chain.push(`[${last}]drawtext=${t.font ? `fontfile=${t.font}` : 'font=Sans'}:textfile=t${i}.txt:expansion=none:fontsize=${t.size}:fontcolor=${t.color}:x=${t.x}:y=${t.y}[d${i}]`);
+			last = `d${i}`;
+		});
+		runQuiet('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=c=${bg}:s=${w}x${h}:d=1`, ...pics.flatMap((p) => ['-i', p.file]), ...(chain.length ? ['-filter_complex', chain.join(';'), '-map', `[${last}]`] : []), '-frames:v', '1', '-q:v', '3', out], dir);
+	};
+	try {
+		run(true);
+	} catch (e) {
+		if (!pics.length) {
+			throw e;
+		}
+		run(false);
+	}
+}
+
+const RES_MAKE = {
+	picture(dir, plan, title, out) {
+		const f = resNear(dir, plan.pick[0].abs, `in${path.extname(plan.pick[0].rel)}`);
+		runQuiet('ffmpeg', ['-v', 'error', '-y', '-i', f, '-frames:v', '1', '-vf', 'scale=640:640:force_original_aspect_ratio=decrease', '-q:v', '4', out], dir);
+	},
+	sound(dir, plan, title, out) {
+		const waves = plan.pick.map((f, i) => {
+			try {
+				runQuiet('ffmpeg', ['-v', 'error', '-y', '-t', '120', '-i', resNear(dir, f.abs, `s${i}${path.extname(f.rel)}`), '-filter_complex', 'aformat=channel_layouts=mono,showwavespic=s=880x64:colors=#5bc0eb:scale=sqrt', '-frames:v', '1', `w${i}.png`], dir);
+				return { f, file: `w${i}.png` };
+			} catch {
+				return null; // not a sound after all, or a broken one
+			}
+		}).filter(Boolean);
+		if (!waves.length) {
+			throw new Error('ffmpeg could not read the sounds');
+		}
+		resSheet(dir, { w: 920, h: 70 + waves.length * 92, bg: '0x161a22', pics: waves.map((v, i) => ({ file: v.file, x: 20, y: 87 + i * 92, w: 880, h: 64 })),
+			texts: [{ text: `${title.slice(0, 50)}   ${plan.count} file${plan.count === 1 ? '' : 's'}`, x: 20, y: 20, size: 26, color: '0xf0f0f5' }, ...waves.map((v, i) => ({ text: v.f.rel.split('/').pop().slice(0, 105), x: 20, y: 68 + i * 92, size: 15, color: '0xaab2be' }))] }, out);
+	},
+	font(dir, plan, title, out) {
+		const fonts = plan.pick.map((f, i) => ({ f, file: resNear(dir, f.abs, `f${i}${path.extname(f.rel)}`) }));
+		const texts = (list) => list.flatMap((x, i) => [{ text: x.f.rel.split('/').pop(), x: 24, y: 18 + i * 92, size: 15, color: '0x667080' }, { text: 'Hamburgefonstiv 0123', font: x.file, x: 24, y: 42 + i * 92, size: 40, color: '0x161a22' }]);
+		// One font ffmpeg cannot read would lose the whole sheet, so each is tried by itself first.
+		const good = fonts.filter((x) => {
+			try {
+				resSheet(dir, { w: 920, h: 110, bg: '0xffffff', texts: texts([x]) }, 'try.jpg');
+				return true;
+			} catch {
+				return false;
+			}
+		});
+		if (!good.length) {
+			throw new Error('ffmpeg could not read the fonts');
+		}
+		resSheet(dir, { w: 920, h: 16 + good.length * 92, bg: '0xffffff', texts: texts(good) }, out);
+	},
+	flat(dir, plan, title, out) {
+		const done = plan.pick.map((f, i) => {
+			const ext = path.extname(f.rel).toLowerCase();
+			const near = resNear(dir, f.abs, `v${i}${ext}`);
+			try {
+				if (ext === '.psd') {
+					runQuiet(magick() || 'magick', [`${near}[0]`, '-background', 'white', '-flatten', '-resize', '900x900', `v${i}.png`], dir);
+				} else {
+					// -dSAFER: PostScript is a program, and this one came from somewhere else.
+					runQuiet(ghostscript() || 'gs', ['-q', '-dSAFER', '-dBATCH', '-dNOPAUSE', '-dFirstPage=1', '-dLastPage=1', '-sDEVICE=png16m', '-dTextAlphaBits=4', '-dGraphicsAlphaBits=4', '-dUseCropBox', '-dFitPage', '-g900x900', `-sOutputFile=v${i}.png`, near], dir);
+				}
+				return fs.existsSync(path.join(dir, `v${i}.png`)) ? `v${i}.png` : '';
+			} catch {
+				return '';
+			}
+		}).filter(Boolean);
+		if (!done.length) {
+			throw new Error('none of the drawings could be opened');
+		}
+		const cols = Math.ceil(Math.sqrt(done.length));
+		const size = cols === 1 ? 760 : Math.floor(900 / cols);
+		resSheet(dir, { w: cols * size + 20, h: Math.ceil(done.length / cols) * size + 20, bg: '0xffffff', pics: done.map((file, i) => ({ file, x: 20 + (i % cols) * size, y: 20 + Math.floor(i / cols) * size, w: size - 20, h: size - 20 })) }, out);
+	},
+	model(dir, plan, title, out) {
+		fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify({ files: plan.pick.map((f) => [f, ...(f.others || [])].map((x) => path.resolve(x.abs))), images: plan.also.filter((f) => RES_IMAGE.test(f.rel)).map((f) => path.resolve(f.abs)), out: path.join(dir, out), threads: Math.max(1, Math.min(8, (os.availableParallelism ? os.availableParallelism() : os.cpus().length) - 1)) }));
+		fs.writeFileSync(path.join(dir, 'render.py'), RES_BLENDER_PY);
+		// In the background, with no add-ons or settings of the user's, and no script a .blend file may carry.
+		runQuiet(findBlender(), ['-b', '--factory-startup', '--disable-autoexec', '-noaudio', '--python-exit-code', '1', '-P', 'render.py'], dir, 10);
+	},
+};
+
+// Several models stand in a grid, each made the same size. Pictures a model names but cannot find are looked up by name, and
+// a material with no colour picture gets the one whose name is most like its own.
+const RES_BLENDER_PY = `import bpy, json, math, os, re
+from mathutils import Vector
+job = json.load(open('job.json'))
+by_name = {os.path.basename(p).lower(): p for p in job['images']}
+colour = [p for p in job['images'] if re.search(r'base_?colou?r|albedo|dif+use|_col|_d\\.|diff', os.path.basename(p), re.I)]
+words = lambda t: set(re.findall('[a-z0-9]+', t.lower()))
+bpy.ops.wm.read_factory_settings(use_empty=True)
+scene = bpy.context.scene
+try:
+    # Blender 5's own FBX importer stops at a light: it sets this, which Cycles no longer has.
+    from cycles.properties import CyclesLightSettings
+    if not hasattr(CyclesLightSettings, 'cast_shadow'): CyclesLightSettings.cast_shadow = bpy.props.BoolProperty()
+except Exception as e:
+    print(e)
+
+def load(f):
+    before = set(bpy.data.objects)
+    ext = f.lower().rsplit('.', 1)[1]
+    if ext == 'fbx': bpy.ops.import_scene.fbx(filepath=f)
+    elif ext in ('glb', 'gltf'):
+        try: bpy.ops.import_scene.gltf(filepath=f, disable_bone_shape=True) # else a ball for the bones counts as a mesh
+        except TypeError: bpy.ops.import_scene.gltf(filepath=f)
+    elif ext == 'obj': bpy.ops.wm.obj_import(filepath=f)
+    elif ext == 'stl': bpy.ops.wm.stl_import(filepath=f)
+    elif ext == 'blend':
+        with bpy.data.libraries.load(f) as (a, b): b.objects = a.objects
+        for o in b.objects:
+            if o and not o.users_scene: scene.collection.objects.link(o)
+    bpy.context.view_layer.update()
+    return [o for o in bpy.data.objects if o not in before]
+
+def dress(meshes):
+    for im in bpy.data.images:
+        if im.source == 'FILE' and not im.has_data:
+            found = by_name.get(os.path.basename(im.filepath.replace('\\\\', '/')).lower())
+            if found:
+                im.filepath = found
+                im.reload()
+    for o in meshes:
+        if not any(s.material for s in o.material_slots):
+            m = bpy.data.materials.new('plain')
+            m.use_nodes = True
+            o.data.materials.clear()
+            o.data.materials.append(m)
+    for m in {s.material for o in meshes for s in o.material_slots if s.material}:
+        m.use_nodes = True
+        shader = next((n for n in m.node_tree.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+        if not shader or not colour: continue
+        links = shader.inputs['Base Color'].links
+        node = links[0].from_node if links else None
+        lost = node and node.type == 'TEX_IMAGE' and (not node.image or not node.image.has_data and not os.path.exists(bpy.path.abspath(node.image.filepath)))
+        if node and not lost: continue
+        best = max(colour, key=lambda p: len(words(m.name) & words(os.path.basename(p))))
+        if len(colour) > 1 and not words(m.name) & words(os.path.basename(best)): continue
+        t = m.node_tree.nodes.new('ShaderNodeTexImage')
+        t.image = bpy.data.images.load(best)
+        m.node_tree.links.new(t.outputs['Color'], shader.inputs['Base Color'])
+        shader.inputs['Metallic'].default_value = 0
+        shader.inputs['Roughness'].default_value = .6
+        shader.inputs['Alpha'].default_value = 1
+
+def bounds(meshes):
+    bpy.context.view_layer.update()
+    posed = bpy.context.evaluated_depsgraph_get()
+    pts = [o.matrix_world @ Vector(c) for o in meshes for c in o.evaluated_get(posed).bound_box]
+    return Vector([min(p[i] for p in pts) for i in range(3)]), Vector([max(p[i] for p in pts) for i in range(3)])
+
+shown = []
+many = len(job['files']) > 1
+cols = math.ceil(math.sqrt(len(job['files']) * 1.4)) if many else 1
+at = 0
+for formats in job['files']:
+    new = None
+    for f in formats:
+        try:
+            new = load(f)
+            break
+        except Exception as e:
+            print('skipped', f, e)
+    if new is None: continue
+    meshes = [o for o in new if o.type == 'MESH']
+    lods = [o for o in meshes if re.search(r'LOD_?[1-9]', o.name)]
+    drop = [o for o in new if o.type in ('LIGHT', 'CAMERA') or re.match('U[CB]X_', o.name) or (o in lods and len(lods) < len(meshes))]
+    new = [o for o in new if o not in drop]
+    for o in drop: bpy.data.objects.remove(o)
+    meshes = [o for o in new if o.type == 'MESH' and len(o.data.vertices)]
+    if not meshes: continue
+    dress(meshes)
+    if many:
+        lo, hi = bounds(meshes)
+        size = 1 / max((hi - lo).length, 1e-9)
+        mid = (lo + hi) / 2
+        stand = bpy.data.objects.new('stand', None)
+        scene.collection.objects.link(stand)
+        for o in new:
+            if o.parent is None: o.parent = stand
+        stand.scale = (size,) * 3
+        stand.location = Vector((at % cols, at // cols, 0)) - Vector((mid.x, mid.y, lo.z)) * size
+    at += 1
+    shown += meshes
+if not shown: raise SystemExit(1)
+lo, hi = bounds(shown)
+mid = (lo + hi) / 2
+reach = max((hi - lo).length / 2, 1e-6)
+az, el = math.radians(35), math.radians(50 if at > 1 else 18)
+lens = bpy.data.cameras.new('c')
+cam = bpy.data.objects.new('c', lens)
+scene.collection.objects.link(cam)
+scene.camera = cam
+lens.lens = 70
+away = reach / math.sin(lens.angle / 2) * (.8 if at > 1 else .9)
+d = Vector((math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), math.sin(el)))
+cam.location = mid + d * away
+cam.rotation_euler = (-d).to_track_quat('-Z', 'Y').to_euler()
+lens.clip_start = away / 1000
+lens.clip_end = away * 10
+for v, power in (((-.4, -.7, .8), 3.2), ((.9, -.2, .4), 1.2), ((0, 1, .6), 1.5)):
+    sun = bpy.data.lights.new('s', 'SUN')
+    sun.energy = power
+    sun.angle = .3
+    o = bpy.data.objects.new('s', sun)
+    scene.collection.objects.link(o)
+    o.rotation_euler = (-Vector(v)).to_track_quat('-Z', 'Y').to_euler()
+world = bpy.data.worlds.new('w')
+scene.world = world
+world.use_nodes = True
+back = world.node_tree.nodes['Background']
+back.inputs[0].default_value = (.55, .58, .62, 1)
+back.inputs[1].default_value = .7
+r = scene.render
+r.engine = 'CYCLES'
+scene.cycles.device = 'CPU'
+scene.cycles.samples = 32
+scene.cycles.use_denoising = True
+scene.cycles.max_bounces = 4
+r.threads_mode = 'FIXED'
+r.threads = job['threads']
+r.resolution_x = r.resolution_y = 720
+scene.view_settings.view_transform = 'Standard'
+r.image_settings.file_format = 'JPEG'
+r.image_settings.quality = 88
+r.filepath = job['out']
+bpy.ops.render.render(write_still=True)
+`;
+
+// {abs, rel, size, sha, dir} of a preview made from local files, or null with the reason in plan.why. Delete dir afterwards.
+function resPicture(plan, title) {
+	const tools = { model: findBlender, flat: () => (ghostscript() || magick()) && haveTool('ffmpeg') }[plan.how] || (() => haveTool('ffmpeg'));
+	if (!tools()) {
+		plan.why = `no preview made: that needs ${RES_NEEDS[plan.how]} here`;
+		return null;
+	}
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-preview-'));
+	try {
+		RES_MAKE[plan.how](dir, plan, title, 'out.jpg');
+		const abs = path.join(dir, 'out.jpg');
+		return { abs, rel: RES_PREVIEW, size: fs.statSync(abs).size, sha: sha256Of(abs), dir };
+	} catch (e) {
+		plan.why = `no preview made: ${e.code === 'ETIMEDOUT' ? 'it took too long' : e.status ? `${plan.how === 'model' ? 'Blender' : 'the tool for it'} could not open the files` : e.message}`;
+		fs.rmSync(dir, { recursive: true, force: true });
 		return null;
 	}
 }
 
 function resBody(o) {
 	const one = (k) => (typeof o[k] === 'string' ? o[k] : undefined);
-	const body = { title: one('title'), kind: one('kind'), description: one('desc') ?? one('description'), licence: one('licence') ?? one('license'), licenceNote: one('licence-note') ?? one('license-note'), ship: one('ship'), source: one('source'), author: one('author') };
+	const body = { title: one('title'), kind: one('kind'), description: one('desc') ?? one('description'), licence: one('licence') ?? one('license'), licenceNote: one('licence-note') ?? one('license-note'), ship: one('ship'), source: one('source'), author: one('author'), family: one('family') };
 	if (o.tag !== undefined && o.tag !== true) {
 		body.tags = list(o.tag).map(String);
 	}
 	return Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined));
 }
 
+// Like api(), but a refusal is thrown, so a long list can go on with its next entry.
+async function resCall(method, p, body) {
+	const r = await request(method, p, body);
+	if (!r.ok) {
+		throw new Error(r.data && r.data.error ? r.data.error : `the server answered ${r.status}`);
+	}
+	return r.data;
+}
+
+const resKnown = async (files) => {
+	const known = {};
+	const shas = [...new Set(files.map((f) => f.sha))];
+	for (let i = 0; i < shas.length; i += 20000) {
+		Object.assign(known, (await resCall('POST', '/api/resources/known', { sha256: shas.slice(i, i + 20000) })).known);
+	}
+	return known;
+};
+
+// The preview somebody named: a file of the resource, or a picture from elsewhere that goes in beside them.
+function resNamedPreview(name, files) {
+	const inside = files.find((f) => f.rel === name || path.resolve(f.abs) === path.resolve(name));
+	if (inside) {
+		return { preview: inside.rel };
+	}
+	if (!fs.existsSync(name)) {
+		throw new Error(`no such preview image: ${name}`);
+	}
+	const rel = `_preview${path.extname(name).toLowerCase()}`;
+	return { preview: rel, thumb: { abs: name, rel, size: fs.statSync(name).size, sha: sha256Of(name) } };
+}
+
+// Makes the resource when it is not there (id: the one it should have), and sends its files.
+async function resSend({ files, known, body, there, id, project, replace, preview, picture }) {
+	let thumb = null;
+	const notes = [];
+	if (preview) {
+		const named = resNamedPreview(preview, files);
+		body = { ...body, preview: named.preview };
+		thumb = named.thumb || null;
+	}
+	const plan = !preview && picture ? resPlan(files, body.kind || (there && there.kind)) : null;
+	if (plan) {
+		if (plan.how === 'model') {
+			console.error('making a picture with Blender...');
+		}
+		thumb = resPicture(plan, body.title || (there && there.title) || '');
+		if (plan.why) {
+			notes.push(plan.why);
+		}
+	}
+	try {
+		const rec = there ? (Object.keys(body).length ? await resCall('PATCH', `/api/resources/${enc(there.id)}`, body) : there) : await resCall('POST', '/api/resources', { ...body, ...(id ? { id } : {}), project });
+		let same = 0;
+		let shared = 0;
+		try {
+			await inParallel([...(thumb ? [thumb] : []), ...files], 4, async (f) => {
+				const r = await resUpload(rec.id, f, replace || f === thumb, !!known[f.sha]);
+				same += r.same && f !== thumb ? 1 : 0;
+				shared += r.shared && f !== thumb ? 1 : 0;
+			});
+		} catch (e) {
+			e.id = rec.id;
+			throw e;
+		}
+		return { rec: await resCall('GET', `/api/resources/${enc(rec.id)}`), same, shared, notes };
+	} finally {
+		if (thumb && thumb.dir) {
+			fs.rmSync(thumb.dir, { recursive: true, force: true });
+		}
+	}
+}
+
 async function resAdd(o) {
-	const usage = `pb res add <file|folder>... --title "<what it is>" --kind <kind> --licence "<name>" [--tag a,b] [--desc <text>] [--source <url>]  (kinds: ${KINDS_TEXT})  or --id <id> to add to one that exists`;
+	if (o.from !== undefined) {
+		return resAddList(o);
+	}
+	const usage = `pb res add <file|folder>... --title "<what it is>" --kind <kind> --licence "<name>" [--tag a,b] [--desc <text>] [--source <url>]  (kinds: ${KINDS_TEXT})  or --id <id> to add to one that exists, or --from <list.json> for many`;
 	const paths = o._.slice(1);
 	const body = resBody(o);
 	const wanted = typeof o.id === 'string' ? o.id : '';
-	const there = wanted ? await request('GET', `/api/resources/${enc(wanted)}`) : null;
-	if (!paths.length || (!(there && there.ok) && !(body.title && body.kind && body.licence))) {
+	const got = wanted ? await request('GET', `/api/resources/${enc(wanted)}`) : null;
+	const there = got && got.ok ? got.data : null;
+	if (!paths.length || (!there && !(body.title && body.kind && body.licence))) {
 		die(usage);
 	}
-	const files = resFiles(paths);
-	if (!files.length) {
-		die('there are no files in there');
-	}
-	files.forEach((f) => {
-		f.sha = sha256Of(f.abs);
-	});
-	const { known } = await api('POST', '/api/resources/known', { sha256: files.map((f) => f.sha) });
-	const dup = files.filter((f) => known[f.sha] && known[f.sha].id !== wanted);
-	if (dup.length === files.length && !o.force) {
-		die(`the library has ${files.length === 1 ? 'this file' : 'all these files'} already, in: ${[...new Set(dup.map((f) => known[f.sha].id))].join(', ')} (pb res show <id>). --force adds ${files.length === 1 ? 'it' : 'them'} again`);
-	}
-	let thumb = null;
-	if (typeof o.preview === 'string') {
-		const inside = files.find((f) => f.rel === o.preview || path.resolve(f.abs) === path.resolve(o.preview));
-		if (inside) {
-			body.preview = inside.rel;
-		} else if (fs.existsSync(o.preview)) {
-			thumb = { abs: o.preview, rel: `_preview${path.extname(o.preview).toLowerCase()}`, size: fs.statSync(o.preview).size };
-			body.preview = thumb.rel;
-		} else {
-			die(`no such preview image: ${o.preview}`);
-		}
-	} else if (!(there && there.ok && there.data.preview)) {
-		thumb = resThumb(files);
-	}
-	const rec = there && there.ok ? (Object.keys(body).length ? await api('PATCH', `/api/resources/${enc(wanted)}`, body) : there.data)
-		: await api('POST', '/api/resources', { ...body, ...(wanted ? { id: wanted } : {}), project: (await findProject(o).catch(() => '')) || '' });
-	if (thumb) {
-		thumb.sha = sha256Of(thumb.abs);
-	}
-	let same = 0;
-	let shared = 0;
 	try {
-		await inParallel([...(thumb ? [thumb] : []), ...files], 4, async (f) => {
-			const r = await resUpload(rec.id, f, o.replace || f === thumb, !!known[f.sha]);
-			same += r.same && f !== thumb ? 1 : 0;
-			shared += r.shared && f !== thumb ? 1 : 0;
+		const files = resFiles(paths);
+		if (!files.length) {
+			die('there are no files in there');
+		}
+		files.forEach((f) => {
+			f.sha = sha256Of(f.abs);
 		});
-	} finally {
-		if (thumb && thumb.temp) {
-			fs.rmSync(thumb.abs, { force: true });
+		const known = await resKnown(files);
+		const dup = files.filter((f) => known[f.sha] && known[f.sha].id !== wanted && !(there && there.files.some((x) => x.path === f.rel && x.sha256 === f.sha)));
+		if (dup.length === files.length && !o.force) {
+			die(`the library has ${files.length === 1 ? 'this file' : 'all these files'} already, in: ${[...new Set(dup.map((f) => known[f.sha].id))].join(', ')} (pb res show <id>). --force adds ${files.length === 1 ? 'it' : 'them'} again`);
+		}
+		const r = await resSend({ files, known, body, there, id: wanted, project: there ? '' : (await findProject(o).catch(() => '')) || '', replace: !!o.replace, preview: typeof o.preview === 'string' ? o.preview : '', picture: !o['no-preview'] && !(there && there.preview) });
+		console.log(`${there ? 'added to' : 'added'} ${resLine({ ...r.rec, files: r.rec.files.filter((f) => f.path !== RES_PREVIEW).length, licence: r.rec.licence.name, ship: r.rec.licence.ship, formats: r.rec.formats.slice(0, 6) })}`);
+		if (r.same) {
+			console.log(`(${r.same} of the files were there already)`);
+		}
+		if (r.shared) {
+			console.log(`(${r.shared} identical file${r.shared === 1 ? '' : 's'} not stored again)`);
+		}
+		if (dup.length) {
+			console.log(`(${dup.length} of the files ${dup.length === 1 ? 'is' : 'are'} also in: ${[...new Set(dup.map((f) => known[f.sha].id))].join(', ')})`);
+		}
+		r.notes.forEach((n) => console.log(`(${n}; pb res preview ${r.rec.id} makes one on a PC that has it)`));
+		if (r.rec.licence.ship === 'check') {
+			console.log(`ship: check means nobody has said it may go in a finished product. Know it? pb res edit ${r.rec.id} --ship yes|conditions|no --licence-note "why"`);
+		}
+	} catch (e) {
+		die(`${e.message}${e.id ? `\nWhat went up is kept. Carry on with: pb res add <the same paths> --id ${e.id}` : ''}`);
+	}
+}
+
+// ---- many at once, from a list ------------------------------------------------------------------------------------------
+
+const RES_LIST_HELP = `a list is JSON: {"defaults": {...}, "resources": [{...}, ...]}, or only the [...]. Each entry: files (a path or several, from the
+list's own folder), title, kind, licence, and if you like id, tags, description, source, author, family, ship, licenceNote, preview,
+force (add it though the library has it all). defaults fill in what an entry leaves out`;
+
+// Hashes of big folders, kept so the real run after --dry-run, or a second try, does not read everything again.
+function resHashes(listFile) {
+	const at = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'project-boards', 'res-lists', `${crypto.createHash('sha1').update(path.resolve(listFile)).digest('hex')}.json`);
+	let had = {};
+	try {
+		had = JSON.parse(fs.readFileSync(at, 'utf8'));
+	} catch {
+		// the first run
+	}
+	const now = {};
+	return {
+		of(f) {
+			const s = fs.statSync(f.abs);
+			const key = path.resolve(f.abs);
+			const h = had[key];
+			now[key] = h && h[0] === s.size && h[1] === s.mtimeMs ? h : [s.size, s.mtimeMs, sha256Of(f.abs)];
+			return now[key][2];
+		},
+		save() {
+			fs.mkdirSync(path.dirname(at), { recursive: true });
+			fs.writeFileSync(at, JSON.stringify(now));
+		},
+		drop: () => fs.rmSync(at, { force: true }),
+	};
+}
+
+function resReadList(file) {
+	let data;
+	try {
+		data = JSON.parse(fs.readFileSync(file, 'utf8'));
+	} catch (e) {
+		die(`${file}: ${e.message}\n${RES_LIST_HELP}`);
+	}
+	const entries = Array.isArray(data) ? data : data && data.resources;
+	if (!Array.isArray(entries) || !entries.length || entries.some((e) => !e || typeof e !== 'object')) {
+		die(`${file} has no entries: ${RES_LIST_HELP}`);
+	}
+	const base = path.dirname(path.resolve(file));
+	const inBase = (p) => path.resolve(base, String(p));
+	return entries.map((raw) => {
+		const e = { ...(Array.isArray(data) ? {} : data.defaults), ...raw };
+		const pick = (...names) => names.map((n) => e[n]).find((v) => v !== undefined && v !== null && v !== '');
+		const body = { title: pick('title'), kind: pick('kind'), tags: pick('tags', 'tag'), description: pick('description', 'desc'), licence: pick('licence', 'license'), licenceNote: pick('licenceNote', 'licence-note', 'licenseNote'), ship: pick('ship'), source: pick('source'), author: pick('author'), family: pick('family') };
+		return { body: Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined)), paths: list(pick('files', 'file', 'path', 'paths')).map(inBase), id: pick('id') ? String(e.id) : '', preview: e.preview ? String(e.preview) : '', base, force: !!e.force, replace: !!e.replace, bad: [], notes: [] };
+	});
+}
+
+// What stands in the way of each entry, and what is left to do for it. Nothing is written.
+async function resCheckList(entries, hashes) {
+	const kinds = KINDS_TEXT.split(', ');
+	const slug = (t) => t.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/, ''); // as the server makes one
+	const ids = new Map();
+	const owner = new Map(); // content that an earlier entry of the list brings
+	for (const [n, e] of entries.entries()) {
+		const b = e.body;
+		for (const k of ['title', 'kind', 'licence']) {
+			if (!b[k]) {
+				e.bad.push(`no ${k}`);
+			}
+		}
+		const kind = String(b.kind || '').toLowerCase();
+		if (kind && !kinds.includes(kind) && !kinds.includes(kind.replace(/s$/, ''))) {
+			e.bad.push(`no kind "${b.kind}"`);
+		}
+		if (b.ship && !['yes', 'conditions', 'check', 'no'].includes(String(b.ship).toLowerCase())) {
+			e.bad.push(`ship "${b.ship}" is not yes, conditions, check or no`);
+		}
+		e.id = e.id || slug(String(b.title || ''));
+		if (e.id && ids.has(e.id)) {
+			e.bad.push(`the same id as entry ${ids.get(e.id)}`);
+		} else if (e.id) {
+			ids.set(e.id, n + 1);
+		}
+		e.files = [];
+		try {
+			if (!e.paths.length) {
+				throw new Error('no files named');
+			}
+			e.files = resFiles(e.paths);
+			if (!e.files.length) {
+				throw new Error('no files in there');
+			}
+			if (e.preview) {
+				const beside = path.resolve(e.base, e.preview);
+				e.preview = e.files.some((f) => f.rel === e.preview) ? e.preview : beside;
+				resNamedPreview(e.preview, e.files);
+			}
+		} catch (x) {
+			e.bad.push(x.message);
+		}
+		e.size = e.files.reduce((s, f) => s + f.size, 0);
+		if (process.stderr.isTTY) {
+			process.stderr.write(`\rreading ${n + 1} of ${entries.length}${' '.repeat(10)}`);
+		}
+		e.files.forEach((f) => {
+			f.sha = hashes.of(f);
+		});
+		e.there = null;
+		if (e.id) {
+			const r = await request('GET', `/api/resources/${enc(e.id)}`);
+			if (r.status !== 404 && !r.ok) {
+				e.bad.push(r.data && r.data.error ? r.data.error : `the server answered ${r.status}`);
+			}
+			e.there = r.ok ? r.data : null;
+		}
+		if (e.there && b.title && e.there.title.trim().toLowerCase() !== String(b.title).trim().toLowerCase()) {
+			e.bad.push(`the id is taken by "${e.there.title}"`);
+			e.there = null;
+		}
+		const at = new Map((e.there ? e.there.files : []).map((f) => [f.path, f.sha256]));
+		e.left = e.files.filter((f) => at.get(f.rel) !== f.sha);
+		const other = e.left.filter((f) => at.has(f.rel));
+		if (other.length && !e.replace) {
+			e.bad.push(`${other.length} file${other.length === 1 ? ' is' : 's are'} there with other contents ("replace": true overwrites)`);
+		}
+		e.known = e.files.length ? await resKnown(e.files) : {};
+		const from = e.files.map((f) => (e.known[f.sha] && e.known[f.sha].id !== e.id ? e.known[f.sha].id : owner.get(f.sha))).filter((x) => x && x !== e.id);
+		const most = Object.entries(from.reduce((c, x) => ({ ...c, [x]: (c[x] || 0) + 1 }), {})).sort((x, y) => y[1] - x[1]).map(([x]) => x);
+		e.files.forEach((f) => owner.has(f.sha) || owner.set(f.sha, e.id));
+		const all = e.files.length && from.length === e.files.length;
+		e.state = e.bad.length ? 'bad' : e.there && !e.left.length ? 'done' : e.there ? 'carry on' : all && !e.force ? 'have it' : 'add';
+		if (from.length && e.state !== 'done' && e.state !== 'bad') {
+			e.notes.push(`${all ? 'every file is' : from.length >= e.files.length * 0.8 ? `mostly copies: ${from.length} files are` : `${from.length} file${from.length === 1 ? ' is' : 's are'}`} also in ${most.slice(0, 3).join(', ')}${most.length > 3 ? ' and others' : ''}`);
+		}
+		if (e.state === 'carry on') {
+			e.notes.push(`${e.left.length} of its files still to send`);
 		}
 	}
-	const now = await api('GET', `/api/resources/${enc(rec.id)}`);
-	console.log(`${there && there.ok ? 'added to' : 'added'} ${resLine({ ...now, files: now.files.filter((f) => f.path !== RES_PREVIEW).length, licence: now.licence.name, ship: now.licence.ship, formats: now.formats.slice(0, 6) })}`);
-	if (same) {
-		console.log(`(${same} of the files were there already)`);
+	if (process.stderr.isTTY) {
+		process.stderr.write(`\r${' '.repeat(40)}\r`);
 	}
-	if (shared) {
-		console.log(`(${shared} identical file${shared === 1 ? '' : 's'} not stored again)`);
+}
+
+async function resAddList(o) {
+	if (typeof o.from !== 'string') {
+		die(`pb res add --from <list.json> [--dry-run] [--skip-bad]: ${RES_LIST_HELP}`);
 	}
-	if (dup.length) {
-		console.log(`(${dup.length} of the files ${dup.length === 1 ? 'is' : 'are'} also in: ${[...new Set(dup.map((f) => known[f.sha].id))].join(', ')})`);
+	const entries = resReadList(o.from);
+	const hashes = resHashes(o.from);
+	await resCheckList(entries, hashes);
+	hashes.save();
+	const wide = Math.min(48, Math.max(...entries.map((e) => (e.id || '(no id)').length)));
+	entries.forEach((e, n) => console.log(`${String(n + 1).padStart(3)}  ${e.state.padEnd(8)}  ${(e.id || '(no id)').padEnd(wide)}  ${String(e.files.length).padStart(5)} files  ${humanSize(e.size).padStart(9)}  ${[...e.bad, ...e.notes].join('; ')}`.trimEnd()));
+	const of = (...s) => entries.filter((e) => s.includes(e.state));
+	const todo = of('add', 'carry on');
+	const fresh = todo.reduce((n, e) => n + e.left.filter((f) => !e.known[f.sha]).reduce((a, f) => a + f.size, 0), 0);
+	console.log(`${entries.length} entries: ${[['add', 'to add'], ['carry on', 'to carry on with'], ['done', 'there already'], ['have it', 'left out, the library has their files ("force": true adds one)'], ['bad', 'to put right']].filter(([s]) => of(s).length).map(([s, t]) => `${of(s).length} ${t}`).join(', ')}. ${fresh ? `${humanSize(fresh)} to send` : 'Nothing to send'}`);
+	if (of('bad').length && !o['skip-bad']) {
+		die(o['dry-run'] ? 'the list has mistakes' : 'nothing was added: put those right, or leave them out with --skip-bad');
 	}
-	if (now.licence.ship === 'check') {
-		console.log(`ship: check means nobody has said it may go in a finished product. Know it? pb res edit ${now.id} --ship yes|conditions|no --licence-note "why"`);
+	if (o['dry-run']) {
+		return;
+	}
+	const project = (await findProject(o).catch(() => '')) || '';
+	const failed = [];
+	for (const [n, e] of todo.entries()) {
+		try {
+			const r = await resSend({ files: e.left, known: e.known, body: e.there ? {} : e.body, there: e.there, id: e.id, project, replace: e.replace, preview: e.there ? '' : e.preview, picture: !o['no-preview'] && !e.preview && !(e.there && e.there.files.some((f) => /^_preview\.\w+$/.test(f.path))) });
+			console.log(`${n + 1} of ${todo.length}  added ${e.id}  ${e.files.length} files${r.shared ? `, ${r.shared} not stored again` : ''}${r.notes.length ? `  (${r.notes.join('; ')})` : ''}`);
+		} catch (x) {
+			failed.push(e.id);
+			console.log(`${n + 1} of ${todo.length}  FAILED ${e.id}: ${x.message}`);
+		}
+	}
+	if (failed.length) {
+		die(`${failed.length} did not go in whole: ${failed.join(', ')}. What went up is kept: run the same command again and it carries on`);
+	}
+	hashes.drop();
+}
+
+// A new preview for something on the board: fetches the few files it takes, makes it here, and sends it.
+async function resPreview(o) {
+	const id = o._[1];
+	if (!id) {
+		die('pb res preview <id> [--file <pattern>]   makes its preview picture again, on this PC');
+	}
+	const r = await api('GET', `/api/resources/${enc(id)}`);
+	const only = o.file === undefined ? null : resMatcher(list(o.file).map(String));
+	const plan = resPlan(r.files.filter((f) => !only || only(f.path) || RES_IMAGE.test(f.path) || /\.(mtl|bin)$/i.test(f.path)).map((f) => ({ rel: f.path, size: f.size, sha: f.sha256 })), r.kind);
+	if (!plan) {
+		die(r.files.length ? 'nothing in it needs a picture made: the page shows its own first small picture, or pb res edit <id> --preview <one of its files>' : `"${r.id}" has no files yet`);
+	}
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pb-res-'));
+	let thumb = null;
+	try {
+		let room = 600e6; // textures a model can do without, if it must
+		const also = plan.also.filter((f) => !RES_IMAGE.test(f.rel) || (room -= f.size) > 0);
+		plan.also = also;
+		for (const f of [...plan.pick, ...also]) {
+			f.abs = path.join(dir, ...f.rel.split('/'));
+			if (!isWithin(f.abs, dir)) {
+				throw new Error(`refused a path outside the folder: ${f.rel}`);
+			}
+		}
+		await inParallel([...new Set([...plan.pick, ...also])], 4, (f) => resFetch(r.id, { path: f.rel, sha256: f.sha }, f.abs));
+		thumb = resPicture(plan, r.title);
+		if (!thumb) {
+			throw new Error(plan.why);
+		}
+		await resUpload(r.id, thumb, true, false);
+		await resCall('PATCH', `/api/resources/${enc(r.id)}`, { preview: RES_PREVIEW });
+		console.log(`${r.id} has a new preview, made from ${plan.pick.length === 1 ? plan.pick[0].rel : `${plan.pick.length} of its files`}`);
+	} catch (e) {
+		die(e.message);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+		if (thumb) {
+			fs.rmSync(thumb.dir, { recursive: true, force: true });
+		}
 	}
 }
 
 function resShow(r, o) {
 	console.log(`${r.id}: ${r.title} [${r.kind}]`);
 	console.log(`${resLicence(r.licence.name, r.licence.ship)}${r.licence.note ? `: ${r.licence.note}` : ''}`);
-	for (const [k, v] of [['source', r.source], ['author', r.author], ['tags', r.tags.join(', ')], ['made for', r.project]]) {
+	for (const [k, v] of [['family', r.family], ['source', r.source], ['author', r.author], ['tags', r.tags.join(', ')], ['made for', r.project]]) {
 		if (v) {
 			console.log(`${k}: ${v}`);
 		}
@@ -1670,11 +2314,33 @@ function resShow(r, o) {
 	const hits = o.files === undefined ? mine : mine.filter((f) => resMatcher(o.files === true ? [] : list(o.files))(f.path));
 	const shown = o.files === undefined ? hits.slice(0, 12) : hits;
 	console.log(`${mine.length} file${mine.length === 1 ? '' : 's'}, ${humanSize(r.bytes)}:`);
-	shown.forEach((f) => console.log(`  ${f.path}  ${humanSize(f.size)}`));
+	shown.forEach((f) => console.log(`  ${f.path}  ${resLength(f)}${humanSize(f.size)}`));
 	if (hits.length > shown.length) {
 		console.log(`  ... ${hits.length - shown.length} more (--files, or --files "*.png")`);
 	}
 	console.log(`pb res get ${r.id}${mine.length > 1 ? ' [pattern]' : ''}`);
+}
+
+// One file of a resource to a place on this disk, whole or not at all.
+async function resFetch(id, f, to) {
+	const cred = credentials();
+	const { pipeline } = require('stream/promises');
+	const res = await fetch(`${BASE}/api/resources/${enc(id)}/file/${f.path.split('/').map(enc).join('/')}`, { headers: { ...(cred ? { Authorization: `Bearer ${cred.token}` } : {}), ...SESSION_HEADER } });
+	if (!res.ok) {
+		throw new Error(`${f.path}: the server answered ${res.status}`);
+	}
+	fs.mkdirSync(path.dirname(to), { recursive: true });
+	const part = `${to}.part-${process.pid}`;
+	try {
+		await pipeline(require('stream').Readable.fromWeb(res.body), fs.createWriteStream(part));
+		if (sha256Of(part) !== f.sha256) {
+			throw new Error('it arrived damaged: run this again');
+		}
+		fs.renameSync(part, to);
+	} catch (e) {
+		fs.rmSync(part, { force: true });
+		throw new Error(`${f.path}: ${e.message}`);
+	}
 }
 
 async function resGet(o) {
@@ -1689,8 +2355,6 @@ async function resGet(o) {
 		die(r.files.length ? `no file of "${r.id}" matches ${patterns.join(' ')} (pb res show ${r.id} --files)` : `"${r.id}" has no files yet`);
 	}
 	const dir = path.resolve(typeof o.out === 'string' ? o.out : r.id);
-	const cred = credentials();
-	const { pipeline } = require('stream/promises');
 	let skipped = 0;
 	await inParallel(files, 4, async (f) => {
 		const to = path.join(dir, ...f.path.split('/'));
@@ -1706,23 +2370,8 @@ async function resGet(o) {
 				die(`${to} exists with other contents: --force overwrites it, or pick another --out`);
 			}
 		}
-		const res = await fetch(`${BASE}/api/resources/${enc(r.id)}/file/${f.path.split('/').map(enc).join('/')}`, { headers: { ...(cred ? { Authorization: `Bearer ${cred.token}` } : {}), ...SESSION_HEADER } });
-		if (!res.ok) {
-			die(`${f.path}: the server answered ${res.status}`);
-		}
-		fs.mkdirSync(path.dirname(to), { recursive: true });
-		const part = `${to}.part-${process.pid}`;
-		try {
-			await pipeline(require('stream').Readable.fromWeb(res.body), fs.createWriteStream(part));
-			if (sha256Of(part) !== f.sha256) {
-				throw new Error('it arrived damaged: run this again');
-			}
-			fs.renameSync(part, to);
-		} catch (e) {
-			fs.rmSync(part, { force: true });
-			die(`${f.path}: ${e.message}`);
-		}
-	});
+		await resFetch(r.id, f, to);
+	}).catch((e) => die(e.message));
 	// The licence travels with the files.
 	const note = path.join(dir, 'SOURCE.md');
 	if (!r.files.some((f) => f.path.toLowerCase() === 'source.md') && !fs.existsSync(note)) {
@@ -1730,6 +2379,39 @@ async function resGet(o) {
 	}
 	console.log(`${files.length} file${files.length === 1 ? '' : 's'}, ${humanSize(files.reduce((n, f) => n + f.size, 0))} in ${dir}${skipped ? ` (${skipped} there already)` : ''}`);
 	console.log(`${resLicence(r.licence.name, r.licence.ship)}${r.licence.note ? `: ${r.licence.note}` : ''}`);
+}
+
+// Single files, whichever pack they are in.
+async function resFind(o) {
+	const q = new URLSearchParams({ limit: String(o.limit === undefined ? 20 : o.limit) });
+	const said = o._.slice(1).join(' ');
+	if (said) {
+		q.set('q', said);
+	}
+	resFilters(o, q);
+	if ([...q.keys()].length === 1) {
+		die('pb res files <words> [--ext wav] [--kind sound] [--tag <t>] [--family <f>] [--shippable] [--limit N] [--json]');
+	}
+	const r = await api('GET', `/api/resources/files?${q}`);
+	if (o.json) {
+		return console.log(JSON.stringify(r));
+	}
+	if (r.partial) {
+		console.log('no file has all those words; the closest:');
+	}
+	r.items.forEach((f) => console.log(`${f.id}  ${f.path}  ${resLength(f)}${humanSize(f.size)}  ${resLicence(f.licence, f.ship)}`));
+	console.log(r.total ? `(${r.items.length} of ${r.total} files. pb res get <id> "<path>" fetches one)` : 'no file matches. pb res <words> searches titles, tags and descriptions too');
+}
+
+function resFilters(o, q) {
+	for (const k of ['kind', 'tag', 'ext', 'ship', 'family']) {
+		if (o[k] !== undefined && o[k] !== true) {
+			q.set(k, list(o[k]).join(','));
+		}
+	}
+	if (o.shippable) {
+		q.set('ship', 'yes,conditions');
+	}
 }
 
 async function resCommand(o) {
@@ -1740,6 +2422,12 @@ async function resCommand(o) {
 	if (sub === 'get') {
 		return resGet(o);
 	}
+	if (sub === 'files') {
+		return resFind(o);
+	}
+	if (sub === 'preview') {
+		return resPreview(o);
+	}
 	if (sub === 'show' && id) {
 		const r = await api('GET', `/api/resources/${enc(id)}`);
 		return o.json ? console.log(JSON.stringify(r, null, 2)) : resShow(r, o);
@@ -1747,10 +2435,17 @@ async function resCommand(o) {
 	if (sub === 'edit' && id) {
 		const body = { ...resBody(o), ...(typeof o.preview === 'string' ? { preview: o.preview } : {}) };
 		if (!Object.keys(body).length) {
-			die('pb res edit <id> with at least one of --title --kind --tag --desc --licence --licence-note --ship --source --author --preview');
+			die('pb res edit <id>... with at least one of --title --kind --tag --desc --licence --licence-note --ship --source --author --family --preview');
 		}
-		const r = await api('PATCH', `/api/resources/${enc(id)}`, body);
-		return console.log(`${r.id} changed: ${Object.keys(body).join(', ')}`);
+		const ids = o._.slice(1);
+		if (ids.length > 1 && (body.title || body.preview)) {
+			die('a title or a preview belongs to one resource: edit them one at a time');
+		}
+		for (const x of ids) {
+			const r = await api('PATCH', `/api/resources/${enc(x)}`, body);
+			console.log(`${r.id} changed: ${Object.keys(body).join(', ')}`);
+		}
+		return undefined;
 	}
 	if (sub === 'rm') {
 		die('only the user deletes a resource, on the Resources tab');
@@ -1760,14 +2455,7 @@ async function resCommand(o) {
 	if (said) {
 		q.set('q', said);
 	}
-	for (const k of ['kind', 'tag', 'ext', 'ship']) {
-		if (o[k] !== undefined && o[k] !== true) {
-			q.set(k, list(o[k]).join(','));
-		}
-	}
-	if (o.shippable) {
-		q.set('ship', 'yes,conditions');
-	}
+	resFilters(o, q);
 	const filtered = [...q.keys()].length > 1;
 	if (!filtered && o.limit === undefined) {
 		q.set('limit', '0');

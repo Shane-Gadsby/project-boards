@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.28.0 (2026-12-28)
+
+**Resources: single files, 3D, pictures, any size, and many at once** (tasks 83 to 88).
+
+- **Search single files** across every pack: **Files** on the tab, or `pb res files <words> [--ext wav] [--kind sound]`. Each can be
+  played, seen, turned round or downloaded from the list. Every file name counts now, not only a pack's first 5,000, and
+  names written together ("DoorCreak01") are found by their words.
+- **Play any sound** in a pack, not only the first 12: a play button and the length on every row, one player at the bottom, and the
+  up and down keys to go through them, which the filter narrows. Sounds already there get their length read once, on the first start.
+- **View in 3D** on the page for GLB, glTF, FBX and OBJ: turn, zoom, wireframe, bones, animations, with triangles, size, bones and
+  animations listed. It loads only when pressed, from the board itself.
+- **Preview pictures by themselves** in `pb res add`, for models (Blender), sounds and fonts (ffmpeg), EPS, AI, PDF and PSD
+  (Ghostscript, ImageMagick), when the PC has the tool. `pb res preview <id>` makes one again; `--no-preview` leaves it out.
+- **Zips of any size**, where 4 GB was the limit. The file list is folders now, each with its own download, and ticks take only
+  some files.
+- **Many at once:** `pb res add --from list.json [--dry-run]` checks every entry first (missing facts, ids taken, files the
+  library has, packs that are mostly copies), prints one table, then sends them, and carries on when run again.
+- **Families:** packs that belong together share one card, "Kenney (69 packs)", that opens into them. `--family` on `pb res add`, `edit`
+  (which takes several ids now) and the search.
+
 ## 1.27.0 (2026-12-28)
 
 **Resources keep identical files once** (task 82).
