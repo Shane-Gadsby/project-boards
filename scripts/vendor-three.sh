@@ -1,5 +1,5 @@
 #!/bin/sh
-# Rebuilds public/vendor/three: the parts of three.js the 3D view uses (public/viewer3d.js), as one small file, with the
+# Rebuilds public/vendor/three: the parts of three.js the 3D view uses (public/viewer3d.mjs), as one small file, with the
 # Draco decoder beside it. Only needed to move to another version: sh scripts/vendor-three.sh [version]
 # Needs npm and the network; the server itself needs neither.
 set -eu

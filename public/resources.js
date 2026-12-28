@@ -543,7 +543,7 @@ async function shelfStart3d(path) {
 	});
 	on('model', (ev) => shelfStart3d(ev.target.value), 'change');
 	try {
-		const { view } = await import(`${BASE}/viewer3d.js`);
+		const { view } = await import(`${BASE}/viewer3d.mjs`);
 		const v = await view(stage, { path, files: e.files.map((f) => f.path), url: (p) => shelfFile(e.id, p), onProgress: (n) => {
 			const p = $('p', stage);
 			if (p && n) {
