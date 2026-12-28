@@ -35,6 +35,7 @@
 			<button class="tab" data-tab="procedures" role="tab"><span class="ico" aria-hidden="true">&#9745;</span><span class="long">Procedures</span><span class="short">Procs</span> <span class="badge muted" id="badge-procedures"></span></button>
 			<button class="tab" data-tab="reports" role="tab"><span class="ico" aria-hidden="true">&#9873;</span><span class="long">Reports</span> <span class="badge" id="badge-reports"></span></button>
 			<button class="tab" data-tab="research" role="tab" title="Research any project has done, with its age"><span class="ico" aria-hidden="true">&#128270;</span><span class="long">Research</span> <span class="badge muted" id="badge-research"></span></button>
+			<button class="tab" data-tab="resources" role="tab" title="Premade assets every project can use"><span class="ico" aria-hidden="true">&#128230;</span><span class="long">Resources</span><span class="short">Assets</span> <span class="badge muted" id="badge-resources"></span></button>
 		</nav>
 	</div>
 </header>
@@ -126,6 +127,24 @@
 			</aside>
 			<div id="research-pane" class="doc-pane"></div>
 		</div>
+	</section>
+	<section id="tab-resources" class="tabpane" hidden>
+		<div id="shelf-tools">
+			<div class="shelf-bar">
+				<input id="shelf-q" type="search" class="filter" placeholder="Search assets: wood floor, footstep, office chair" aria-label="Search resources">
+				<select id="shelf-ship" aria-label="Licence">
+					<option value="">Any licence</option>
+					<option value="yes,conditions">Can ship</option>
+					<option value="yes">Can ship, no conditions</option>
+					<option value="check">Licence not checked</option>
+				</select>
+				<button id="shelf-add" class="primary">Add a resource</button>
+			</div>
+			<div id="shelf-kinds" class="shelf-kinds"></div>
+			<div id="shelf-notice" class="doc-banner" role="status" hidden></div>
+		</div>
+		<div id="shelf-list"></div>
+		<div id="shelf-view" hidden></div>
 	</section>
 	<section id="empty" class="empty" hidden></section>
 </main>
@@ -277,6 +296,7 @@
 <div id="lightbox" class="lightbox" hidden></div>
 <script src="/render.js"></script>
 <script src="/research.js"></script>
+<script src="/resources.js"></script>
 <script src="/app.js"></script>
 <script src="/procs.js"></script>
 </body>

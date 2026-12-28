@@ -12,7 +12,7 @@ const crypto = require('crypto');
 const { execFileSync, spawn, spawnSync } = require('child_process');
 
 // Bump on every change: the server reads this line to publish the version (GET /api/pb), and pb upgrade compares it.
-const VERSION = '1.25.0';
+const VERSION = '1.26.0';
 
 // Where pb self-update looks: the latest published release, which has pb and pb.sha256 attached. Drafts and pre-releases
 // are not offered.
@@ -221,6 +221,8 @@ async function boardFile(abs, o) {
 	return toBoardPath(file, projectRoot());
 }
 
+const KINDS_TEXT = 'model, texture, material, hdri, sprite, tileset, animation, icon, ui, font, image, vector, sound, music, voice, shader, template, code, other';
+
 const HELP = `pb - Project Boards command line (server ${BASE || 'not set: pb use <url>'}${fallback ? `, or its LAN address ${fallback} when that does not answer; pb where says which one works` : ''})
 
 Words on the board: task (a unit of work on the Tasks tab), hand-off (a question, look or hands-on step for the user),
@@ -291,6 +293,19 @@ paths the board stores (pb add --file) are relative to the marker's folder.
                                     An entry with outcomes reads as finished, one without as in progress
   pb research checked <id> [--note "what you verified"]   record that you re-verified the findings
   pb update <task> --research <id>  note in the task's log which research it relied on (with its date)
+  pb res <words> [--kind <k>] [--ext <e>] [--tag <t>] [--shippable] [--limit N] [--json]   premade assets (models, textures,
+                                    sounds, icons, fonts...) any project can use: best match first, one line each (10).
+                                    Look here before you make, download or buy one. pb res alone: what kinds there are
+  pb res show <id> [--files [<pattern>]]   one resource: what it is, its licence, its files (all of them with --files)
+  pb res get <id> [<pattern>...] [--out <dir>]   download it, or only the files that match ("*.png", a folder), into ./<id>,
+                                    with a SOURCE.md that carries the licence. Files already there are skipped
+  pb res add <file|folder>... --title <t> --kind <k> --licence <name> [--tag a,b] [--desc <text>] [--source <url>]
+         [--author <a>] [--ship yes|conditions|check|no] [--licence-note <text>] [--preview <image>] [--id <id>] [--force]
+                                    share an asset you made, downloaded or bought. Title and tags: the words somebody would
+                                    search for. Kinds: ${KINDS_TEXT}.
+                                    A file the library has already is reported, not added twice (--force adds it)
+  pb res add <file|folder>... --id <id> [--replace]   more files for one that exists; run it again to resume an upload
+  pb res edit <id> [--title ...] [--tag ...] [any field above]   change what it says (only the user deletes: on the page)
   pb rules                          the user's global rules (all projects): read and follow them every session
   pb procs [--tag <t>] [--match <words>] [--json]   the known ways of testing (hidden display, silent audio, real-GPU Chrome...),
                                     one line each: id, title, when to use it. Read the matching one BEFORE you run anything that
@@ -480,7 +495,7 @@ Depending on other projects (no registration needed; see ${BASE}/deps):
 // Flags that never take a value, so "pb deps --strict engine/83" keeps the ref.
 // How many of a task's newest log entries `pb task` shows when the task has a summary.
 const TASK_LOG_TAIL = 10;
-const BOOLEAN_FLAGS = new Set(['all', 'all-pending', 'archived', 'brief', 'check', 'clear', 'dry-run', 'force', 'fresh', 'full', 'here', 'hidden', 'hide', 'history', 'holding', 'json', 'local', 'meta', 'no-browser', 'no-convert', 'no-webhook', 'quiet', 'raw', 'record', 'remove', 'reopen', 'short', 'strict', 'toc', 'unseen', 'until-change', 'verbose', 'wait', 'yes']);
+const BOOLEAN_FLAGS = new Set(['all', 'all-pending', 'archived', 'brief', 'check', 'clear', 'dry-run', 'force', 'fresh', 'full', 'here', 'hidden', 'hide', 'history', 'holding', 'json', 'local', 'meta', 'no-browser', 'no-convert', 'no-webhook', 'quiet', 'raw', 'record', 'remove', 'reopen', 'replace', 'shippable', 'short', 'strict', 'toc', 'unseen', 'until-change', 'verbose', 'wait', 'yes']);
 
 function args(argv) {
 	const out = { _: [] };
@@ -1244,7 +1259,7 @@ async function searchCommand(o) {
 		return;
 	}
 	for (const x of r.results) {
-		const where = x.type === 'task' ? `task ${x.id} [${x.status}]` : x.type === 'handoff' ? `hand-off ${handoffRef(x)} [${x.state}]` : x.type === 'research' ? `research ${x.id} [${x.level === 'fresh' ? `${x.ageDays} d old` : `${x.level.toUpperCase()}, checked ${x.checkedDays} d ago`}]` : `doc ${x.id}`;
+		const where = x.type === 'task' ? `task ${x.id} [${x.status}]` : x.type === 'handoff' ? `hand-off ${handoffRef(x)} [${x.state}]` : x.type === 'research' ? `research ${x.id} [${x.level === 'fresh' ? `${x.ageDays} d old` : `${x.level.toUpperCase()}, checked ${x.checkedDays} d ago`}]` : x.type === 'resource' ? `resource ${x.id} [${x.kind}, ship: ${x.ship}] (pb res show ${x.id})` : `doc ${x.id}`;
 		console.log(`${where}  ${x.title}`);
 		console.log(`    ${x.field}: ${x.match}`);
 	}
@@ -1433,6 +1448,339 @@ async function researchCommand(o) {
 		console.log(researchLine(e));
 	}
 	console.log(`(${r.entries.length} research ${r.entries.length === 1 ? 'entry' : 'entries'}${q.toString() ? ' matching' : ''}. pb research <id> prints one in full. Findings can go stale: older than ${r.settings.warnDays} days is OLD, older than ${r.settings.staleDays} STALE; check before you rely on them.)`);
+}
+
+// Resources: premade assets every project can search, download and add to (lib/resources.js on the server).
+
+const kindCounts = (k) => Object.entries(k || {}).sort((a, b) => b[1] - a[1]).map(([n, c]) => `${n} ${c}`).join(', ');
+const resLicence = (name, ship) => `ship: ${ship} (${name})`;
+const RES_CHUNK = 32 * 1024 * 1024;
+const RES_PREVIEW = '_preview.jpg';
+
+function resLine(r) {
+	return `${r.id}  ${r.kind}  ${resLicence(r.licence, r.ship)}  ${r.files} file${r.files === 1 ? '' : 's'}${r.formats.length ? ` ${r.formats.join('/')}` : ''} ${humanSize(r.bytes)}  ${r.title}`;
+}
+
+// "*.png", "textures/*", a folder, a file name or a whole path.
+function resMatcher(patterns) {
+	const list = patterns.map((p) => {
+		const s = String(p).replace(/\\/g, '/').replace(/^\.?\//, '').replace(/\/$/, '');
+		const re = new RegExp(`^${s.replace(/[.+^$(){}|[\]\\]/g, '\\$&').replace(/\*+/g, '.*').replace(/\?/g, '.')}$`, 'i');
+		return (f) => re.test(f) || (!s.includes('/') && re.test(f.split('/').pop())) || f.toLowerCase().startsWith(`${s.toLowerCase()}/`);
+	});
+	return (f) => !list.length || list.some((m) => m(f));
+}
+
+async function inParallel(items, n, fn) {
+	const queue = [...items];
+	await Promise.all(Array.from({ length: Math.min(n, queue.length) }, async () => {
+		while (queue.length) {
+			await fn(queue.shift());
+		}
+	}));
+}
+
+function sha256Of(file) {
+	const h = crypto.createHash('sha256');
+	const fd = fs.openSync(file, 'r');
+	const buf = Buffer.alloc(1024 * 1024);
+	try {
+		for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) {
+			h.update(buf.subarray(0, n));
+		}
+	} finally {
+		fs.closeSync(fd);
+	}
+	return h.digest('hex');
+}
+
+// Every file under the paths given: a folder's files keep their place inside it. Links and hidden files are left out.
+function resFiles(paths) {
+	const out = [];
+	const walk = (abs, rel) => {
+		for (const e of fs.readdirSync(abs, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+			if (e.name.startsWith('.') || ['__MACOSX', 'Thumbs.db', 'desktop.ini'].includes(e.name)) {
+				continue;
+			}
+			const [a, r] = [path.join(abs, e.name), rel ? `${rel}/${e.name}` : e.name];
+			if (e.isDirectory()) {
+				walk(a, r);
+			} else if (e.isFile()) {
+				out.push({ abs: a, rel: r });
+			}
+		}
+	};
+	for (const p of paths) {
+		if (!fs.existsSync(p)) {
+			die(`no such file or folder: ${p}`);
+		}
+		if (fs.statSync(p).isDirectory()) {
+			walk(p, '');
+		} else {
+			out.push({ abs: p, rel: path.basename(p) });
+		}
+	}
+	const twice = out.find((f, i) => out.findIndex((x) => x.rel === f.rel) !== i);
+	if (twice) {
+		die(`two of those files would both be "${twice.rel}": add their parent folder instead`);
+	}
+	return out.map((f) => ({ ...f, size: fs.statSync(f.abs).size }));
+}
+
+async function resUpload(id, f, replace) {
+	const q = `path=${enc(f.rel)}&size=${f.size}&sha256=${f.sha}${replace ? '&replace=1' : ''}`;
+	const fd = fs.openSync(f.abs, 'r');
+	try {
+		for (let offset = 0, tries = 0; ;) {
+			const buf = Buffer.alloc(Math.min(RES_CHUNK, f.size - offset));
+			fs.readSync(fd, buf, 0, buf.length, offset);
+			const r = await request('PUT', `/api/resources/${enc(id)}/files?${q}&offset=${offset}`, buf, { raw: true, headers: { 'Content-Type': 'application/octet-stream' } });
+			if (r.status === 409 && Number.isFinite(r.data.have) && tries++ < 3) {
+				offset = r.data.have; // an earlier upload of this file got that far
+				continue;
+			}
+			if (!r.ok) {
+				die(`${f.rel}: ${r.data && r.data.error ? r.data.error : r.status}\nWhat went up is kept. Carry on with: pb res add <the same paths> --id ${id}`);
+			}
+			if (r.data.done) {
+				return r.data;
+			}
+			offset = r.data.have;
+		}
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+// A small picture to know it by, when the pack has none of its own and ffmpeg is here to make one.
+function resThumb(files) {
+	const pics = files.filter((f) => /\.(png|jpe?g|webp|tga|bmp|tiff?|exr|hdr)$/i.test(f.rel));
+	if (!pics.length || pics.some((f) => /\.(png|jpe?g|webp)$/i.test(f.rel) && f.size <= 1024 * 1024) || !haveTool('ffmpeg')) {
+		return null;
+	}
+	const best = pics.find((f) => /preview|render|beauty|cover|thumb/i.test(f.rel)) || pics.find((f) => /(base_?color|albedo|diff(use)?|colou?r)/i.test(f.rel)) || pics[0];
+	const out = path.join(os.tmpdir(), `pb-preview-${process.pid}.jpg`);
+	try {
+		execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', path.resolve(best.abs), '-frames:v', '1', '-vf', 'scale=640:640:force_original_aspect_ratio=decrease', '-q:v', '4', out], { stdio: 'ignore' });
+		return { abs: out, rel: RES_PREVIEW, size: fs.statSync(out).size, temp: true };
+	} catch {
+		fs.rmSync(out, { force: true });
+		return null;
+	}
+}
+
+function resBody(o) {
+	const one = (k) => (typeof o[k] === 'string' ? o[k] : undefined);
+	const body = { title: one('title'), kind: one('kind'), description: one('desc') ?? one('description'), licence: one('licence') ?? one('license'), licenceNote: one('licence-note') ?? one('license-note'), ship: one('ship'), source: one('source'), author: one('author') };
+	if (o.tag !== undefined && o.tag !== true) {
+		body.tags = list(o.tag).map(String);
+	}
+	return Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined));
+}
+
+async function resAdd(o) {
+	const usage = `pb res add <file|folder>... --title "<what it is>" --kind <kind> --licence "<name>" [--tag a,b] [--desc <text>] [--source <url>]  (kinds: ${KINDS_TEXT})  or --id <id> to add to one that exists`;
+	const paths = o._.slice(1);
+	const body = resBody(o);
+	const wanted = typeof o.id === 'string' ? o.id : '';
+	const there = wanted ? await request('GET', `/api/resources/${enc(wanted)}`) : null;
+	if (!paths.length || (!(there && there.ok) && !(body.title && body.kind && body.licence))) {
+		die(usage);
+	}
+	const files = resFiles(paths);
+	if (!files.length) {
+		die('there are no files in there');
+	}
+	files.forEach((f) => {
+		f.sha = sha256Of(f.abs);
+	});
+	const { known } = await api('POST', '/api/resources/known', { sha256: files.map((f) => f.sha) });
+	const dup = files.filter((f) => known[f.sha] && known[f.sha].id !== wanted);
+	if (dup.length === files.length && !o.force) {
+		die(`the library has ${files.length === 1 ? 'this file' : 'all these files'} already, in: ${[...new Set(dup.map((f) => known[f.sha].id))].join(', ')} (pb res show <id>). --force adds ${files.length === 1 ? 'it' : 'them'} again`);
+	}
+	let thumb = null;
+	if (typeof o.preview === 'string') {
+		const inside = files.find((f) => f.rel === o.preview || path.resolve(f.abs) === path.resolve(o.preview));
+		if (inside) {
+			body.preview = inside.rel;
+		} else if (fs.existsSync(o.preview)) {
+			thumb = { abs: o.preview, rel: `_preview${path.extname(o.preview).toLowerCase()}`, size: fs.statSync(o.preview).size };
+			body.preview = thumb.rel;
+		} else {
+			die(`no such preview image: ${o.preview}`);
+		}
+	} else if (!(there && there.ok && there.data.preview)) {
+		thumb = resThumb(files);
+	}
+	const rec = there && there.ok ? (Object.keys(body).length ? await api('PATCH', `/api/resources/${enc(wanted)}`, body) : there.data)
+		: await api('POST', '/api/resources', { ...body, ...(wanted ? { id: wanted } : {}), project: (await findProject(o).catch(() => '')) || '' });
+	if (thumb) {
+		thumb.sha = sha256Of(thumb.abs);
+	}
+	let same = 0;
+	try {
+		await inParallel([...(thumb ? [thumb] : []), ...files], 4, async (f) => {
+			const r = await resUpload(rec.id, f, o.replace || f === thumb);
+			same += r.same && f !== thumb ? 1 : 0;
+		});
+	} finally {
+		if (thumb && thumb.temp) {
+			fs.rmSync(thumb.abs, { force: true });
+		}
+	}
+	const now = await api('GET', `/api/resources/${enc(rec.id)}`);
+	console.log(`${there && there.ok ? 'added to' : 'added'} ${resLine({ ...now, files: now.files.filter((f) => f.path !== RES_PREVIEW).length, licence: now.licence.name, ship: now.licence.ship, formats: now.formats.slice(0, 6) })}`);
+	if (same) {
+		console.log(`(${same} of the files were there already)`);
+	}
+	if (dup.length) {
+		console.log(`(${dup.length} of the files ${dup.length === 1 ? 'is' : 'are'} also in: ${[...new Set(dup.map((f) => known[f.sha].id))].join(', ')})`);
+	}
+	if (now.licence.ship === 'check') {
+		console.log(`ship: check means nobody has said it may go in a finished product. Know it? pb res edit ${now.id} --ship yes|conditions|no --licence-note "why"`);
+	}
+}
+
+function resShow(r, o) {
+	console.log(`${r.id}: ${r.title} [${r.kind}]`);
+	console.log(`${resLicence(r.licence.name, r.licence.ship)}${r.licence.note ? `: ${r.licence.note}` : ''}`);
+	for (const [k, v] of [['source', r.source], ['author', r.author], ['tags', r.tags.join(', ')], ['made for', r.project]]) {
+		if (v) {
+			console.log(`${k}: ${v}`);
+		}
+	}
+	if (r.description) {
+		console.log(`\n${r.description}\n`);
+	}
+	const mine = r.files.filter((f) => f.path !== RES_PREVIEW);
+	const hits = o.files === undefined ? mine : mine.filter((f) => resMatcher(o.files === true ? [] : list(o.files))(f.path));
+	const shown = o.files === undefined ? hits.slice(0, 12) : hits;
+	console.log(`${mine.length} file${mine.length === 1 ? '' : 's'}, ${humanSize(r.bytes)}:`);
+	shown.forEach((f) => console.log(`  ${f.path}  ${humanSize(f.size)}`));
+	if (hits.length > shown.length) {
+		console.log(`  ... ${hits.length - shown.length} more (--files, or --files "*.png")`);
+	}
+	console.log(`pb res get ${r.id}${mine.length > 1 ? ' [pattern]' : ''}`);
+}
+
+async function resGet(o) {
+	const [, id, ...patterns] = o._;
+	if (!id) {
+		die('pb res get <id> [<pattern>...] [--out <dir>]');
+	}
+	const r = await api('GET', `/api/resources/${enc(id)}`);
+	const match = resMatcher(patterns);
+	const files = r.files.filter((f) => f.path !== RES_PREVIEW && match(f.path));
+	if (!files.length) {
+		die(r.files.length ? `no file of "${r.id}" matches ${patterns.join(' ')} (pb res show ${r.id} --files)` : `"${r.id}" has no files yet`);
+	}
+	const dir = path.resolve(typeof o.out === 'string' ? o.out : r.id);
+	const cred = credentials();
+	const { pipeline } = require('stream/promises');
+	let skipped = 0;
+	await inParallel(files, 4, async (f) => {
+		const to = path.join(dir, ...f.path.split('/'));
+		if (!isWithin(to, dir)) {
+			die(`refused a path outside the folder: ${f.path}`);
+		}
+		if (fs.existsSync(to)) {
+			if (fs.statSync(to).size === f.size && sha256Of(to) === f.sha256) {
+				skipped++;
+				return;
+			}
+			if (!o.force) {
+				die(`${to} exists with other contents: --force overwrites it, or pick another --out`);
+			}
+		}
+		const res = await fetch(`${BASE}/api/resources/${enc(r.id)}/file/${f.path.split('/').map(enc).join('/')}`, { headers: { ...(cred ? { Authorization: `Bearer ${cred.token}` } : {}), ...SESSION_HEADER } });
+		if (!res.ok) {
+			die(`${f.path}: the server answered ${res.status}`);
+		}
+		fs.mkdirSync(path.dirname(to), { recursive: true });
+		const part = `${to}.part-${process.pid}`;
+		try {
+			await pipeline(require('stream').Readable.fromWeb(res.body), fs.createWriteStream(part));
+			if (sha256Of(part) !== f.sha256) {
+				throw new Error('it arrived damaged: run this again');
+			}
+			fs.renameSync(part, to);
+		} catch (e) {
+			fs.rmSync(part, { force: true });
+			die(`${f.path}: ${e.message}`);
+		}
+	});
+	// The licence travels with the files.
+	const note = path.join(dir, 'SOURCE.md');
+	if (!r.files.some((f) => f.path.toLowerCase() === 'source.md') && !fs.existsSync(note)) {
+		fs.writeFileSync(note, [`# ${r.title}`, '', `- Resource: ${r.id} (${BASE})`, `- Licence: ${r.licence.name}`, `- May ship in a product: ${r.licence.ship}${r.licence.note ? ` (${r.licence.note})` : ''}`, ...(r.author ? [`- Author: ${r.author}`] : []), ...(r.source ? [`- Source: ${r.source}`] : []), `- Fetched: ${new Date().toISOString().slice(0, 10)}`, ''].join('\n'));
+	}
+	console.log(`${files.length} file${files.length === 1 ? '' : 's'}, ${humanSize(files.reduce((n, f) => n + f.size, 0))} in ${dir}${skipped ? ` (${skipped} there already)` : ''}`);
+	console.log(`${resLicence(r.licence.name, r.licence.ship)}${r.licence.note ? `: ${r.licence.note}` : ''}`);
+}
+
+async function resCommand(o) {
+	const [sub, id] = o._;
+	if (sub === 'add') {
+		return resAdd(o);
+	}
+	if (sub === 'get') {
+		return resGet(o);
+	}
+	if (sub === 'show' && id) {
+		const r = await api('GET', `/api/resources/${enc(id)}`);
+		return o.json ? console.log(JSON.stringify(r, null, 2)) : resShow(r, o);
+	}
+	if (sub === 'edit' && id) {
+		const body = { ...resBody(o), ...(typeof o.preview === 'string' ? { preview: o.preview } : {}) };
+		if (!Object.keys(body).length) {
+			die('pb res edit <id> with at least one of --title --kind --tag --desc --licence --licence-note --ship --source --author --preview');
+		}
+		const r = await api('PATCH', `/api/resources/${enc(id)}`, body);
+		return console.log(`${r.id} changed: ${Object.keys(body).join(', ')}`);
+	}
+	if (sub === 'rm') {
+		die('only the user deletes a resource, on the Resources tab');
+	}
+	const q = new URLSearchParams({ limit: String(o.limit === undefined ? 10 : o.limit) });
+	const said = (sub === 'find' ? o._.slice(1) : o._).join(' ');
+	if (said) {
+		q.set('q', said);
+	}
+	for (const k of ['kind', 'tag', 'ext', 'ship']) {
+		if (o[k] !== undefined && o[k] !== true) {
+			q.set(k, list(o[k]).join(','));
+		}
+	}
+	if (o.shippable) {
+		q.set('ship', 'yes,conditions');
+	}
+	const filtered = [...q.keys()].length > 1;
+	if (!filtered && o.limit === undefined) {
+		q.set('limit', '0');
+	}
+	q.set('facets', '1');
+	const r = await api('GET', `/api/resources?${q}`);
+	if (o.json) {
+		return console.log(JSON.stringify(r));
+	}
+	if (r.state === 'off') {
+		die('resources are not set up on this server (docs/operations.md, Resources)');
+	}
+	if (r.partial) {
+		console.log('nothing has all those words; the closest:');
+	}
+	r.items.forEach((x) => console.log(resLine(x)));
+	if (!filtered) {
+		console.log(`${r.all} premade assets${r.all ? `: ${kindCounts(r.kinds)}` : ' yet'}. pb res <words> searches; pb res add shares one`);
+	} else if (!r.total) {
+		console.log(`nothing matches. The library has: ${kindCounts(r.kinds) || 'nothing yet'}. Once you have made or found one, pb res add shares it`);
+	} else {
+		console.log(`(${r.items.length} of ${r.total}. pb res show <id>, pb res get <id> [pattern])`);
+	}
+	if (r.state === 'readonly') {
+		console.log(`(the server's database is away: you can search and download, not add)`);
+	}
 }
 
 // What `pb update <task> --research <id>` adds to the log, so a poor result can be traced to old findings.
@@ -2141,8 +2489,8 @@ function handoverDone(text, tasks) {
 async function startBrief(slug) {
 	const P = `/api/projects/${enc(slug)}`;
 	const get = (p) => request('GET', p).then((r) => (r.ok ? r.data : null), () => null);
-	const [me, p, rules, inbox, active, all, edited, researchList, lockList, procedures] = await Promise.all([get('/api/auth/me'), get(P), get('/api/rules'), get(`${P}/inbox`),
-		get(`${P}/tasks?status=active&full=1`), get(`${P}/tasks`), editedDocs(slug), get('/api/research'), get('/api/locks'), get(`${P}/procedures`)]);
+	const [me, p, rules, inbox, active, all, edited, researchList, lockList, procedures, shelf] = await Promise.all([get('/api/auth/me'), get(P), get('/api/rules'), get(`${P}/inbox`),
+		get(`${P}/tasks?status=active&full=1`), get(`${P}/tasks`), editedDocs(slug), get('/api/research'), get('/api/locks'), get(`${P}/procedures`), get('/api/resources?limit=0&facets=1')]);
 	if (!p) {
 		die(`no project ${slug} on ${BASE} (or this machine cannot read it: pb whoami)`);
 	}
@@ -2173,6 +2521,9 @@ async function startBrief(slug) {
 	}
 	if (researchList && researchList.entries.length) {
 		out.push(`${researchList.entries.length} research entries: pb research (check here before researching something yourself; nothing relevant, research it as usual)`);
+	}
+	if (shelf && shelf.state !== 'off') {
+		out.push(`${shelf.all || 'No'} premade assets${shelf.all ? ` (${kindCounts(shelf.kinds)})` : ' yet'}: pb res <words> before you make, download or buy a model, texture, sound, icon or font; share what you get with pb res add`);
 	}
 	out.push(...procedureIndex(procedures));
 	if (inbox && inbox.length) {
@@ -4560,6 +4911,12 @@ async function main() {
 		}
 		case 'research':
 			await researchCommand(o);
+			return;
+		case 'res':
+		case 'resource':
+		case 'resources':
+		case 'assets':
+			await resCommand(o);
 			return;
 		case 'lock':
 			await lockCommand(o);

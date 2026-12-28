@@ -166,16 +166,16 @@ function renderPicker() {
 	}
 }
 
-const TABS = ['handoffs', 'tasks', 'docs', 'procedures', 'reports', 'research'];
+const TABS = ['handoffs', 'tasks', 'docs', 'procedures', 'reports', 'research', 'resources'];
 
-// #/<project>/<tab>, and #/<project>/docs/<doc id> for an open doc.
+// #/<project>/<tab>, and #/<project>/docs/<doc id> for an open doc (resources/<id> likewise).
 function routeFromHash() {
 	const [, slug, tab, docId] = location.hash.split('/');
 	return { slug: slug ? decodeURIComponent(slug) : null, tab: tab || null, docId: docId ? decodeURIComponent(docId) : null };
 }
 
 function setHash() {
-	const h = `#/${encodeURIComponent(state.slug)}/${state.tab}${state.tab === 'docs' && state.doc && state.doc.id ? `/${encodeURIComponent(state.doc.id)}` : ''}`;
+	const h = `#/${encodeURIComponent(state.slug)}/${state.tab}${state.tab === 'docs' && state.doc && state.doc.id ? `/${encodeURIComponent(state.doc.id)}` : state.tab === 'resources' && shelf.open ? `/${encodeURIComponent(shelf.open.id)}` : ''}`;
 	if (location.hash !== h) {
 		history.replaceState(null, '', h);
 	}
@@ -254,6 +254,7 @@ async function resync() {
 	if (research.loadedAt) {
 		loadResearch();
 	}
+	loadShelf();
 	if (state.openTask) {
 		openTask(state.openTask, true);
 	}
@@ -352,6 +353,8 @@ function connectEvents(reconnecting = false) {
 			scheduleRender('reports');
 		} else if (ev.type === 'research' || ev.type === 'locks') {
 			researchEvent(ev);
+		} else if (ev.type === 'resource') {
+			shelfChanged();
 		} else if (ev.type === 'watchers') {
 			state.neededBy = ev.record || {};
 			scheduleRender('tasks');
@@ -592,6 +595,10 @@ function renderTabs() {
 	$('#tab-research').hidden = state.tab !== 'research';
 	if (state.tab === 'research') {
 		researchShown();
+	}
+	$('#tab-resources').hidden = state.tab !== 'resources';
+	if (state.tab === 'resources') {
+		shelfShown();
 	}
 	renderProcedures(); // public/procs.js
 }
@@ -1546,6 +1553,9 @@ async function init() {
 	await selectProject(slug);
 	if (state.tab === 'docs' && r.docId) {
 		await openDoc(r.docId);
+	}
+	if (state.tab === 'resources' && r.docId) {
+		await openShelf(r.docId);
 	}
 }
 
@@ -3009,6 +3019,9 @@ window.addEventListener('hashchange', () => {
 	}
 	if (r.tab === 'docs' && r.docId && (!state.doc || state.doc.id !== r.docId)) {
 		openDoc(r.docId);
+	}
+	if (r.tab === 'resources' && r.docId && (!shelf.open || shelf.open.id !== r.docId)) {
+		openShelf(r.docId);
 	}
 });
 setInterval(() => scheduleRender('handoffs'), 60000); // keep "x min ago" fresh

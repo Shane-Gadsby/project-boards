@@ -422,4 +422,76 @@ check "pb hook install writes the bare command" sh -c "cd \"$WORK/pcA/repo/sub\"
 check "installer links pb onto PATH" sh -c "mkdir -p \"$HOME/.local/bin\" && curl -fsSL $BASE/install | PATH=\"$HOME/.local/bin:\$PATH\" sh -s -- \"$WORK/bin2\" && test -L \"$HOME/.local/bin/pb\" && PATH=\"$HOME/.local/bin:\$PATH\" pb version --local"
 check "upgrade through the link" sh -c "PATH=\"$HOME/.local/bin:\$PATH\" pb upgrade --force && test -L \"$HOME/.local/bin/pb\" && test -f \"$WORK/bin2/pb\""
 rm -f "$HOME/.local/bin/pb"
+# Resources (premade assets). Off until a MongoDB is set; the rest runs when the test is given one:
+#   PB_TEST_MONGO_URL=mongodb://127.0.0.1:27017 PB_TEST_MONGO_DRIVER=<a folder where npm install mongodb@6 was run>
+cd "$WORK"
+check "resources are off without a database" sh -c "curl -fsS '$BASE/api/resources?facets=1' | grep -q '\"state\": *\"off\"'"
+check "pb says so" sh -c "! \"$PB\" res wood >\"$WORK/off\" 2>&1; grep -q 'not set up' \"$WORK/off\""
+if [ -n "${PB_TEST_MONGO_URL:-}" ]; then
+	RP=$((PORT + 5)); RB="http://127.0.0.1:$RP"; RDB="pb-smoke-$$"; RD="$WORK/rdata"
+	mkdir -p "$RD"; ln -s "$PB_TEST_MONGO_DRIVER/node_modules" "$RD/node_modules"
+	resup() { # <mongo url>: a server with resources, waited for
+		PB_AUTH=off PB_HOST=127.0.0.1 PB_PORT=$RP PB_DATA="$RD" PB_MONGO_URL=$1 PB_MONGO_DB=$RDB node "$ROOT/server.js" >>"$WORK/res.log" 2>&1 &
+		RPID=$!; PIDS="$PIDS $RPID"
+		i=0; until curl -fsS "$RB/api/resources" 2>/dev/null | grep -q "\"state\": *\"$2\""; do i=$((i + 1)); [ $i -lt 100 ] || { cat "$WORK/res.log"; exit 1; }; sleep 0.1; done
+	}
+	resdown() { kill "$RPID"; wait "$RPID" 2>/dev/null || true; }
+	export PB_URL="$RB"
+	resup "$PB_TEST_MONGO_URL" ready
+	mkdir -p "$WORK/pack/textures/.hidden" "$WORK/got"
+	printf 'albedo' >"$WORK/pack/textures/oak_albedo.png"; printf 'normal' >"$WORK/pack/textures/oak_normal.png"; printf 'mesh' >"$WORK/pack/floor plank.glb"
+	printf 'secret' >"$WORK/pack/textures/.hidden/x"; : >"$WORK/pack/empty.txt"
+	check "res add a folder" "$PB" res add "$WORK/pack" --title "Oak floorboards, seamless" --kind textures --licence "CC BY 4.0" --tag "wood, floor" --desc "Worn boards" --source https://example.org/oak
+	has "one line back, licence read" "oak-floorboards-seamless  texture  ship: conditions (CC BY 4.0)  4 files"
+	check "res add needs its facts" sh -c "! \"$PB\" res add \"$WORK/pack\" --title x"
+	check "the same files are not added twice" sh -c "! \"$PB\" res add \"$WORK/pack\" --title Again --kind texture --licence CC0"
+	has "and it says where they are" "oak-floorboards-seamless"
+	head -c 70000000 /dev/urandom >"$WORK/big.wav"
+	check "res add a file in chunks" "$PB" res add "$WORK/big.wav" --title "Footsteps on gravel" --kind sound --licence unknown --tag foley
+	check "res finds by words" sh -c "\"$PB\" res oak floor | grep -q '^oak-floorboards-seamless' && ! \"$PB\" res oak floor | grep -q footsteps"
+	check "by plural, synonym and file name" sh -c "\"$PB\" res wooden floors | grep -q '^oak' && \"$PB\" res sfx | grep -q '^footsteps' && \"$PB\" res normal | grep -q '^oak'"
+	check "close matches are marked" sh -c "\"$PB\" res oak dragon | grep -q 'the closest'"
+	check "filters" sh -c "\"$PB\" res --ext glb | grep -q '^oak' && \"$PB\" res --shippable | grep -q '1 of 1' && \"$PB\" res --kind music | grep -q 'nothing matches'"
+	check "pb search finds it" sh -c "PB_URL=$RB \"$PB\" register shelf --name Shelf --path \"$WORK/pack\" >/dev/null && \"$PB\" search floorboards --project shelf | grep -q 'resource oak-floorboards-seamless'"
+	check "pb start names the shelf" sh -c "\"$PB\" start --project shelf | grep -q '2 premade assets'"
+	check "res show" sh -c "\"$PB\" res show oak-floorboards-seamless | grep -q 'textures/oak_albedo.png'"
+	check "hidden files stay home" sh -c "! \"$PB\" res show oak-floorboards-seamless --files | grep -q hidden"
+	cd "$WORK/got"
+	check "res get by pattern" "$PB" res get oak-floorboards-seamless '*_normal.png'
+	check "only that, with its licence" sh -c "test \"\$(find . -type f | wc -l)\" -eq 2 && grep -q 'CC BY 4.0' oak-floorboards-seamless/SOURCE.md && grep -q normal oak-floorboards-seamless/textures/oak_normal.png"
+	check "res get everything" "$PB" res get footsteps-on-gravel --out fs
+	check "byte for byte" cmp fs/big.wav "$WORK/big.wav"
+	check "a second get has nothing to do" sh -c "\"$PB\" res get footsteps-on-gravel --out fs | grep -q '1 there already'"
+	cd "$WORK"
+	check "the zip opens" sh -c "curl -fsS $RB/api/resources/oak-floorboards-seamless/zip -o z.zip && node -e '
+		const b = require(\"fs\").readFileSync(\"z.zip\"), n = b.readUInt16LE(b.length - 12), at = b.readUInt32LE(b.length - 6);
+		if (n !== 4 || b.readUInt32LE(at) !== 0x02014b50) process.exit(1);' && if command -v unzip >/dev/null; then unzip -tq z.zip; fi"
+	check "add to it" sh -c "echo rough >\"$WORK/oak_rough.png\" && \"$PB\" res add \"$WORK/oak_rough.png\" --id oak-floorboards-seamless | grep -q '5 files'"
+	check "no silent overwrite" sh -c "echo other >\"$WORK/oak_rough.png\" && ! \"$PB\" res add \"$WORK/oak_rough.png\" --id oak-floorboards-seamless && \"$PB\" res add \"$WORK/oak_rough.png\" --id oak-floorboards-seamless --replace"
+	check "edit" sh -c "\"$PB\" res edit footsteps-on-gravel --ship yes --licence-note 'own recording' && \"$PB\" res footsteps | grep -q 'ship: yes'"
+	SUM=$(printf 'abcdef' | sha256sum | cut -d' ' -f1); UP="$RB/api/resources/footsteps-on-gravel/files?path=r.txt&size=6&sha256=$SUM"
+	check "an upload that broke off resumes" sh -c "printf abc | curl -fsS -X PUT --data-binary @- '$UP&offset=0' | grep -q '\"have\": *3' && printf abc | curl -sS -X PUT --data-binary @- '$UP&offset=0' | grep -q '\"have\": *3' && printf def | curl -fsS -X PUT --data-binary @- '$UP&offset=3' | grep -q '\"done\": *true'"
+	check "a damaged upload is refused" sh -c "! printf zzzzzz | curl -fsS -X PUT --data-binary @- '$RB/api/resources/footsteps-on-gravel/files?path=bad.txt&size=6&offset=0&sha256=$SUM'"
+	check "no way out of the folder" sh -c "! printf x | curl -fsS -X PUT --data-binary @- '$RB/api/resources/footsteps-on-gravel/files?path=..%2F..%2Fx&size=1&offset=0' && ! curl -fsS '$RB/api/resources/footsteps-on-gravel/file/..%2F..%2F..%2Fcatalogue.json'"
+	check "stored pages cannot run as the board" sh -c "printf '<script>1</script>' >\"$WORK/p.html\" && \"$PB\" res add \"$WORK/p.html\" --id footsteps-on-gravel >/dev/null && curl -fsS -D - -o /dev/null $RB/api/resources/footsteps-on-gravel/file/p.html | grep -qi '^content-disposition: attachment'"
+	check "a session cannot delete" sh -c "! curl -fsS -X DELETE $RB/api/resources/oak-floorboards-seamless"
+	resdown
+	check "the backup is beside the files" sh -c "grep -q '\"count\": 2' \"$RD/resources/catalogue.json\" && test -f \"$RD/resources/files/oak-floorboards-seamless/floor plank.glb\""
+	# MongoDB away: the backup answers. MongoDB emptied: the backup fills it again.
+	resup mongodb://127.0.0.1:9 readonly
+	check "searching goes on without MongoDB" sh -c "\"$PB\" res oak | grep -q '^oak' && rm -rf \"$WORK/got/d\" && \"$PB\" res get oak-floorboards-seamless --out \"$WORK/got/d\""
+	check "adding is refused with the reason" sh -c "echo fresh >\"$WORK/new.txt\"; ! \"$PB\" res add \"$WORK/new.txt\" --id oak-floorboards-seamless >\"$WORK/ro\" 2>&1; grep -q 'MongoDB' \"$WORK/ro\""
+	resdown
+	dropdb() { node -e "const { MongoClient } = require('$PB_TEST_MONGO_DRIVER/node_modules/mongodb'); (async () => { const c = await new MongoClient('$PB_TEST_MONGO_URL').connect(); await c.db('$RDB').dropDatabase(); await c.close(); })()"; }
+	check "lose the database" dropdb
+	resup "$PB_TEST_MONGO_URL" ready
+	check "it is filled from the backup" sh -c "\"$PB\" res | grep -q '^2 premade assets' && \"$PB\" res edit oak-floorboards-seamless --tag wood,floor,oak"
+	check "the user deletes" curl -fsS -X DELETE -H 'X-PB-Actor: user' "$RB/api/resources/oak-floorboards-seamless"
+	check "its files go too" sh -c "! test -e \"$RD/resources/files/oak-floorboards-seamless\" && \"$PB\" res | grep -q '^1 premade asset'"
+	resdown
+	dropdb
+	unset PB_URL
+else
+	echo "skip resources with a database (PB_TEST_MONGO_URL is not set)"
+fi
 echo "all passed"

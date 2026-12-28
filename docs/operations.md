@@ -5,7 +5,8 @@ commands there are the reference setup.
 
 ## Requirements
 
-Node.js 18 or newer. No npm packages and no database: everything is flat files in the data folder.
+Node.js 18 or newer. No npm packages and no database: everything is flat files in the data folder. Only the
+Resources tab needs more, a MongoDB and its driver (see [Resources](#resources-premade-assets)); leave it off without them.
 
 Anywhere else, run it however you run services:
 
@@ -28,6 +29,8 @@ Server, from its environment (restart to apply):
 | `PB_PORT` | 4780 | Port. |
 | `PB_HOST` | 0.0.0.0 | Interface. Use `127.0.0.1` behind a local proxy. |
 | `PB_DATA` | `./data` | Data folder. |
+| `PB_MONGO_URL`, `PB_MONGO_DB` | (none), `project-boards` | The MongoDB for the Resources tab, and its database. See below. |
+| `PB_RESOURCES_DIR` | `<data>/resources` | Where the asset files and the catalogue's backup go. |
 | `PB_CLIENT_ROOT` | the server's folder | The folder path the instruction pages print. |
 | `PB_AUTH` | (unset) | `off`, `optional` or `required`: pins the login mode, overriding the data folder and the page. |
 | `PB_ANSWER_QUIET_MS` | 60000 | How long after the last answer waiting sessions are woken without the button. |
@@ -36,6 +39,22 @@ Server, from its environment (restart to apply):
 
 Clients: `PB_URL`, `PB_PROJECT`, `PB_TOKEN` (a token instead of `pb login`'s saved one), `XDG_CONFIG_HOME` (see
 [claude-sessions.md](claude-sessions.md)).
+
+## Resources (premade assets)
+
+The Resources tab is the one part that needs a database and a package. Without them the tab says so and the rest of the board
+is unaffected. To turn it on:
+
+1. Install the driver beside the data, where an upgrade does not touch it: `npm install --prefix <data> mongodb@6`
+   (Node 16.20 or newer; `mongodb@7` and later work too where Node is new enough).
+2. Give the server the address: `PB_MONGO_URL=mongodb://127.0.0.1:27017`, or `<data>/mongo.json` with
+   `{"url": "mongodb://127.0.0.1:27017", "db": "project-boards"}`. A shared MongoDB is fine: the board uses one database.
+3. Restart. The log says `resources: 0 in MongoDB (project-boards)`.
+
+The files are in `<data>/resources/files/` and the whole catalogue is copied to `<data>/resources/catalogue.json` after every
+change, so a copy of the data folder is a complete backup. If MongoDB stops, searching and downloading go on from that copy and
+the server tries again every 30 seconds. If its database is lost, start with an empty one: the server fills it from the copy.
+Uploads stop while less than 2 GB of disk would be left.
 
 ## Updating from the page
 

@@ -25,10 +25,11 @@ const { deriveStatus, resolutionOf, firstWord, STATUSES } = require('./lib/statu
 const { searchBoard, staleBoard } = require('./lib/search');
 const machines = require('./lib/machines');
 const { createResearch } = require('./lib/research');
+const { createResources } = require('./lib/resources');
 const { createLocks } = require('./lib/locks');
 const { createProcedures } = require('./lib/procedures');
 
-const VERSION = '1.25.0';
+const VERSION = '1.26.0';
 const ROOT = __dirname;
 const PORT = Number(process.env.PB_PORT || 4780);
 const HOST = process.env.PB_HOST || '0.0.0.0';
@@ -441,6 +442,9 @@ function broadcastAll(ev) {
 }
 
 const research = createResearch({ dataDir: DATA, writeJson, readJson, httpError, now, idRe: ID_RE, onChange: (action, id) => broadcastAll({ type: 'research', action, id }) });
+// Premade assets for every project: records in MongoDB, files on disk (lib/resources.js).
+const resources = createResources({ dataDir: DATA, dir: process.env.PB_RESOURCES_DIR || '', mongoUrl: process.env.PB_MONGO_URL || '', mongoDb: process.env.PB_MONGO_DB || '', writeJson, readJson, httpError, now, idRe: ID_RE,
+	onChange: (action, id) => broadcastAll({ type: 'resource', action, id }) });
 const locks = createLocks({ dataDir: DATA, readJson, writeJson, httpError, now, lease: automations.lease, ttlDefaultMin: automations.CFG.lockTtlMin, onChange: (list) => broadcastAll({ type: 'locks', record: list }) });
 automations.onSweep(locks.sweep);
 
@@ -2268,6 +2272,10 @@ async function route(req, res) {
 			const r = (a === 'research' ? research : locks).route(method, parts.slice(2), url.searchParams, body, { actor, session, userOnly });
 			return send(res, r.status || 200, r.data);
 		}
+		if (a === 'resources') {
+			const by = actor === 'user' ? 'the user' : [actor, session].filter(Boolean).join(' ');
+			return resources.route(req, res, method, parts.slice(2), url.searchParams, { actor, by, userOnly, readBody, serveFile, send });
+		}
 		if (a === 'rules' && !slug) {
 			if (method === 'GET') {
 				return send(res, 200, globalRules);
@@ -2460,7 +2468,7 @@ async function route(req, res) {
 				}
 			}
 			if (b === 'search' && method === 'GET') {
-				return send(res, 200, searchBoard(proj, url.searchParams.get('q'), { limit: url.searchParams.get('limit'), handoffState, research: research.all() }));
+				return send(res, 200, searchBoard(proj, url.searchParams.get('q'), { limit: url.searchParams.get('limit'), handoffState, research: research.all(), resources: resources.all() }));
 			}
 			if (b === 'stale' && method === 'GET') {
 				return send(res, 200, staleBoard(proj, url.searchParams.get('days') ?? 7, { handoffState }));
@@ -2936,6 +2944,7 @@ server.on('error', (e) => {
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
 	process.on(sig, () => {
+		resources.flush();
 		reports.flush(); // lastUsed/count for ingest keys is batched: write what is pending
 		process.exit(0);
 	});
@@ -2943,5 +2952,6 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 
 server.listen(PORT, HOST, () => {
 	console.log(`${now()} Project Boards ${VERSION} on http://${HOST}:${PORT} (data ${DATA}, ${projects.size} projects)`);
+	resources.start();
 	automations.start(); // the one timer: leases expire, quiet work is flagged
 });

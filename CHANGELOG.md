@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.26.0 (2026-12-28)
+
+**A Resources tab: premade assets every project can use** (task 81). Models, textures, sounds, music, icons, fonts and the like,
+with their licences, so nothing is made or bought twice.
+
+- **On the page:** search with previews, filters for the kind and for what may ship, sound and video players, single files or
+  everything as a zip, and a form to add files or a whole folder.
+- **For sessions:** `pb res <words>` prints the best matches, one line each, with whether they may ship. `pb res get <id>
+  ["*.png"]` downloads all of it or the files that match, with a SOURCE.md that carries the licence. `pb res add` shares files
+  or a folder: it goes in chunks, resumes after a break, checks every file's hash, and reports what the library has already.
+  `pb start`, the cheat sheet and the onboarding say to look there first, and `pb search` finds resources too.
+- **Storage:** records in MongoDB, files on disk in `<data>/resources/files/`, and the whole catalogue copied to
+  `<data>/resources/catalogue.json` after every change, with 30 days of copies. While MongoDB is away, searching and
+  downloading go on from that copy, and an empty database is filled from it.
+- **Off until set up:** it needs a MongoDB address and its driver (docs/operations.md, Resources). Without them the tab says so,
+  and the board still runs with no packages.
+
 ## 1.25.0 (2026-12-26)
 
 Two tickboxes under **Send message** (task 80):

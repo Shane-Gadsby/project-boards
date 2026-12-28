@@ -1,12 +1,16 @@
 # Data model and storage
 
-Everything is plain JSON files under `data/` on the server (`the configured data folder`). Only the
+Everything but resources is plain JSON files under `data/` on the server (`the configured data folder`). Only the
 server process writes them; it loads them all at start and keeps them in memory.
 
 ```
 data/
   rules.json                      the global rules
   research/<id>.json              research entries (every project's), with <id>.history.jsonl; research-settings.json: the age limits
+  mongo.json                      optional: {url, db} of the MongoDB that holds the resources
+  resources/files/<id>/<path>     premade assets: the files
+  resources/catalogue.json        every resource's record, a full copy of what MongoDB holds; backups/ has the last 30 days
+  resources/uploads/              files part way through coming in (dropped after 3 days)
   locks.json                      the held named locks (every project's)
   watchers.json                   who is waiting on which tasks (dependency checks with a `from`)
   auth-admin.json                 the password hash and the login mode (written by bin/pb-admin and the Access dialog)
@@ -146,6 +150,15 @@ project: every project's sessions read the same entries. `<id>.history.jsonl` ke
 included. `data/research-settings.json`: `{warnDays, staleDays}` (30 and 90 unless changed on the Research tab, or
 `PB_RESEARCH_WARN_DAYS` / `PB_RESEARCH_STALE_DAYS` before the first change). Reads add `ageDays`, `checkedDays`, `level`
 (`fresh`, `old`, `stale`, counted from `lastChecked`) and `warning`; they are not stored.
+## Resources
+
+MongoDB, database `project-boards` (or `PB_MONGO_DB`), collection `resources`, one document each: `{_id, title, kind, tags,
+description, licence: {name, ship, note}, source, author, project, preview, files: [{path, size, sha256, crc32, at}], created,
+createdBy, updated, version}`. The files are on disk in `resources/files/<_id>/<path>`. The server is the only writer; it keeps
+the records in memory and searches them there.
+
+After every change (within seconds) `resources/catalogue.json` is rewritten with every record, `_id` as `id`. The copy from the
+start of each day goes to `resources/backups/`. The server reads it when MongoDB is away, and fills an empty database from it.
 
 ## Locks
 
