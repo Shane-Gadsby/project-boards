@@ -203,19 +203,39 @@ function renderShelfView() {
 	$('#shelf-view').replaceChildren(node);
 }
 
-// One file, in chunks a proxy lets through. XHR would show finer progress; chunks are enough.
-async function shelfUpload(id, file, name, replace, onBytes) {
+const SHELF_HASH_MAX = 256 * 1024 * 1024;
+
+// A file's sha256, or '' where the browser cannot say: a plain http address, or a file too big to hold in memory. The
+// server still keeps such a file once; it only has to be sent first.
+async function shelfSha(file) {
+	if (!window.crypto || !crypto.subtle || file.size > SHELF_HASH_MAX) {
+		return '';
+	}
+	const sum = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+	return [...new Uint8Array(sum)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// One file, in chunks a proxy lets through. XHR would show finer progress; chunks are enough. When the server has the
+// content already (known), it is asked to share its copy first.
+async function shelfUpload(id, file, name, replace, sha, known, onBytes) {
+	let link = known;
 	for (let offset = 0; ;) {
-		const chunk = file.slice(offset, offset + SHELF_CHUNK);
-		const res = await fetch(`${BASE}/api/resources/${encodeURIComponent(id)}/files?path=${encodeURIComponent(name)}&size=${file.size}&offset=${offset}${replace ? '&replace=1' : ''}`, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', 'X-PB-Actor': 'user' }, body: chunk });
+		const chunk = link ? new Blob([]) : file.slice(offset, offset + SHELF_CHUNK);
+		const res = await fetch(`${BASE}/api/resources/${encodeURIComponent(id)}/files?path=${encodeURIComponent(name)}&size=${file.size}&offset=${offset}${sha ? `&sha256=${sha}` : ''}${link ? '&link=1' : ''}${replace ? '&replace=1' : ''}`, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', 'X-PB-Actor': 'user' }, body: chunk });
 		const data = await res.json().catch(() => ({}));
+		if (res.status === 409 && Number.isFinite(data.have) && (link || data.have !== offset)) {
+			link = false;
+			offset = data.have; // the server lacks it after all, or an earlier try got that far
+			continue;
+		}
 		if (!res.ok) {
 			throw new Error(`${name}: ${data.error || res.status}`);
 		}
-		onBytes(chunk.size);
 		if (data.done) {
+			onBytes(file.size - offset);
 			return;
 		}
+		onBytes(chunk.size);
 		offset = data.have;
 	}
 }
@@ -278,6 +298,18 @@ function shelfForm(e, filesOnly) {
 			if ((filesOnly || !e) && !files.length) {
 				throw new Error('Choose the files first.');
 			}
+			const shas = [];
+			for (const [file, name] of files) {
+				bar.hidden = false;
+				$('span', bar).textContent = `Checking ${name}`;
+				shas.push(await shelfSha(file));
+			}
+			const { known } = files.length ? await api('POST', '/api/resources/known', { sha256: shas.filter(Boolean) }) : { known: {} };
+			const elsewhere = shas.map((s) => known[s]).filter((k) => k && k.id !== (e ? e.id : made));
+			if (files.length && elsewhere.length === files.length && !confirm(`The library has ${files.length === 1 ? 'this file' : 'all of these files'} already, in: ${[...new Set(elsewhere.map((k) => k.id))].join(', ')}. Add ${files.length === 1 ? 'it' : 'them'} again?`)) {
+				bar.hidden = true;
+				return;
+			}
 			let id = e ? e.id : made;
 			if (!filesOnly && !made) {
 				const body = { title: f.title.value, kind: f.kind.value, tags: f.tags.value, description: f.description.value, licence: f.licence.value, licenceNote: f.licenceNote.value, source: f.source.value, author: f.author.value, ...(f.ship.value ? { ship: f.ship.value } : {}) };
@@ -288,9 +320,9 @@ function shelfForm(e, filesOnly) {
 			let sent = 0;
 			let count = 0;
 			for (const [file, name] of files) {
-				bar.hidden = false;
+				const sha = shas[count];
 				$('span', bar).textContent = `${++count} of ${files.length}: ${name}`;
-				await shelfUpload(id, file, name, !!made || !!(f.replace && f.replace.checked), (n) => {
+				await shelfUpload(id, file, name, !!made || !!(f.replace && f.replace.checked), sha, !!known[sha], (n) => {
 					sent += n;
 					$('progress', bar).value = total ? sent / total : 1;
 				});

@@ -12,7 +12,7 @@ const crypto = require('crypto');
 const { execFileSync, spawn, spawnSync } = require('child_process');
 
 // Bump on every change: the server reads this line to publish the version (GET /api/pb), and pb upgrade compares it.
-const VERSION = '1.26.0';
+const VERSION = '1.27.0';
 
 // Where pb self-update looks: the latest published release, which has pb and pb.sha256 attached. Drafts and pre-releases
 // are not offered.
@@ -303,7 +303,8 @@ paths the board stores (pb add --file) are relative to the marker's folder.
          [--author <a>] [--ship yes|conditions|check|no] [--licence-note <text>] [--preview <image>] [--id <id>] [--force]
                                     share an asset you made, downloaded or bought. Title and tags: the words somebody would
                                     search for. Kinds: ${KINDS_TEXT}.
-                                    A file the library has already is reported, not added twice (--force adds it)
+                                    When the library has every one of the files already it says where, and adds nothing (--force
+                                    does). Identical files are stored once, and not sent again
   pb res add <file|folder>... --id <id> [--replace]   more files for one that exists; run it again to resume an upload
   pb res edit <id> [--title ...] [--tag ...] [any field above]   change what it says (only the user deletes: on the page)
   pb rules                          the user's global rules (all projects): read and follow them every session
@@ -1527,8 +1528,15 @@ function resFiles(paths) {
 	return out.map((f) => ({ ...f, size: fs.statSync(f.abs).size }));
 }
 
-async function resUpload(id, f, replace) {
+async function resUpload(id, f, replace, known) {
 	const q = `path=${enc(f.rel)}&size=${f.size}&sha256=${f.sha}${replace ? '&replace=1' : ''}`;
+	// The server has this content: ask it to share its copy instead of sending ours. If it cannot, send as usual.
+	if (known) {
+		const r = await request('PUT', `/api/resources/${enc(id)}/files?${q}&offset=0&link=1`, Buffer.alloc(0), { raw: true, headers: { 'Content-Type': 'application/octet-stream' } });
+		if (r.ok && r.data.done) {
+			return r.data;
+		}
+	}
 	const fd = fs.openSync(f.abs, 'r');
 	try {
 		for (let offset = 0, tries = 0; ;) {
@@ -1619,10 +1627,12 @@ async function resAdd(o) {
 		thumb.sha = sha256Of(thumb.abs);
 	}
 	let same = 0;
+	let shared = 0;
 	try {
 		await inParallel([...(thumb ? [thumb] : []), ...files], 4, async (f) => {
-			const r = await resUpload(rec.id, f, o.replace || f === thumb);
+			const r = await resUpload(rec.id, f, o.replace || f === thumb, !!known[f.sha]);
 			same += r.same && f !== thumb ? 1 : 0;
+			shared += r.shared && f !== thumb ? 1 : 0;
 		});
 	} finally {
 		if (thumb && thumb.temp) {
@@ -1633,6 +1643,9 @@ async function resAdd(o) {
 	console.log(`${there && there.ok ? 'added to' : 'added'} ${resLine({ ...now, files: now.files.filter((f) => f.path !== RES_PREVIEW).length, licence: now.licence.name, ship: now.licence.ship, formats: now.formats.slice(0, 6) })}`);
 	if (same) {
 		console.log(`(${same} of the files were there already)`);
+	}
+	if (shared) {
+		console.log(`(${shared} identical file${shared === 1 ? '' : 's'} not stored again)`);
 	}
 	if (dup.length) {
 		console.log(`(${dup.length} of the files ${dup.length === 1 ? 'is' : 'are'} also in: ${[...new Set(dup.map((f) => known[f.sha].id))].join(', ')})`);
@@ -1772,7 +1785,7 @@ async function resCommand(o) {
 	}
 	r.items.forEach((x) => console.log(resLine(x)));
 	if (!filtered) {
-		console.log(`${r.all} premade assets${r.all ? `: ${kindCounts(r.kinds)}` : ' yet'}. pb res <words> searches; pb res add shares one`);
+		console.log(`${r.all} premade assets${r.all ? `: ${kindCounts(r.kinds)}; ${humanSize(r.stored ?? r.bytes)} on disk${r.stored < r.bytes ? `, ${humanSize(r.bytes - r.stored)} saved by keeping identical files once` : ''}` : ' yet'}. pb res <words> searches; pb res add shares one`);
 	} else if (!r.total) {
 		console.log(`nothing matches. The library has: ${kindCounts(r.kinds) || 'nothing yet'}. Once you have made or found one, pb res add shares it`);
 	} else {

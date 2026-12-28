@@ -468,6 +468,19 @@ if [ -n "${PB_TEST_MONGO_URL:-}" ]; then
 		if (n !== 4 || b.readUInt32LE(at) !== 0x02014b50) process.exit(1);' && if command -v unzip >/dev/null; then unzip -tq z.zip; fi"
 	check "add to it" sh -c "echo rough >\"$WORK/oak_rough.png\" && \"$PB\" res add \"$WORK/oak_rough.png\" --id oak-floorboards-seamless | grep -q '5 files'"
 	check "no silent overwrite" sh -c "echo other >\"$WORK/oak_rough.png\" && ! \"$PB\" res add \"$WORK/oak_rough.png\" --id oak-floorboards-seamless && \"$PB\" res add \"$WORK/oak_rough.png\" --id oak-floorboards-seamless --replace"
+	# Identical files are kept once, and never at the cost of the resource that had them first.
+	inode() { node -p "require('fs').statSync(process.argv[1]).ino" "$1"; }
+	mkdir -p "$WORK/mix"; cp "$WORK/pack/textures/oak_albedo.png" "$WORK/mix/copy.png"; echo new >"$WORK/mix/new.txt"; echo new >"$WORK/mix/new-again.txt"
+	check "a pack that overlaps goes in" "$PB" res add "$WORK/mix" --title "Mixed bag" --kind other --licence CC0
+	has "and says what it shared" "identical file"
+	check "the shared file is one file on disk" test "$(inode "$RD/resources/files/mixed-bag/copy.png")" = "$(inode "$RD/resources/files/oak-floorboards-seamless/textures/oak_albedo.png")"
+	check "twins inside one pack too" test "$(inode "$RD/resources/files/mixed-bag/new.txt")" = "$(inode "$RD/resources/files/mixed-bag/new-again.txt")"
+	check "without a hash as well" sh -c "printf albedo | curl -fsS -X PUT --data-binary @- '$RB/api/resources/mixed-bag/files?path=raw.png&size=6&offset=0' | grep -q '\"shared\": *true'"
+	check "content the server lacks is asked for" sh -c "test \"\$(curl -s -o /dev/null -w '%{http_code}' -X PUT '$RB/api/resources/mixed-bag/files?path=no.txt&size=3&offset=0&link=1&sha256=$(printf '%064d' 0)')\" = 409"
+	check "replacing one leaves its twin" sh -c "mkdir -p \"$WORK/rep\" && echo changed >\"$WORK/rep/copy.png\" && \"$PB\" res add \"$WORK/rep/copy.png\" --id mixed-bag --replace && test \"\$(cat \"$RD/resources/files/oak-floorboards-seamless/textures/oak_albedo.png\")\" = albedo && test \"\$(cat \"$RD/resources/files/mixed-bag/copy.png\")\" = changed"
+	check "pb res says what that saves" sh -c "\"$PB\" res | grep -q 'saved by keeping identical files once'"
+	check "deleting one leaves its twin" sh -c "curl -fsS -X DELETE -H 'X-PB-Actor: user' $RB/api/resources/mixed-bag && \"$PB\" res get oak-floorboards-seamless oak_albedo.png --out \"$WORK/got/twin\" && test \"\$(cat \"$WORK/got/twin/textures/oak_albedo.png\")\" = albedo"
+	check "nothing left behind in uploads" sh -c "test -z \"\$(ls \"$RD/resources/uploads\")\""
 	check "edit" sh -c "\"$PB\" res edit footsteps-on-gravel --ship yes --licence-note 'own recording' && \"$PB\" res footsteps | grep -q 'ship: yes'"
 	SUM=$(printf 'abcdef' | sha256sum | cut -d' ' -f1); UP="$RB/api/resources/footsteps-on-gravel/files?path=r.txt&size=6&sha256=$SUM"
 	check "an upload that broke off resumes" sh -c "printf abc | curl -fsS -X PUT --data-binary @- '$UP&offset=0' | grep -q '\"have\": *3' && printf abc | curl -sS -X PUT --data-binary @- '$UP&offset=0' | grep -q '\"have\": *3' && printf def | curl -fsS -X PUT --data-binary @- '$UP&offset=3' | grep -q '\"done\": *true'"

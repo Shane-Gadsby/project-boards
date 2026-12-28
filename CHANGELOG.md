@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.27.0 (2026-12-28)
+
+**Resources keep identical files once** (task 82).
+
+- A file that any resource has already is not stored again, whoever adds it and whatever it is called: the new resource gets
+  a hard link to it. Each resource's folder is still whole, and replacing or deleting a file in one never touches the other.
+- `pb res add` and the page do not send content the server has. `pb res` shows the space used, and saved.
+- The page asks before adding files the library has all of already, as `pb res add` does.
+
 ## 1.26.0 (2026-12-28)
 
 **A Resources tab: premade assets every project can use** (task 81). Models, textures, sounds, music, icons, fonts and the like,
