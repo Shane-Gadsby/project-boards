@@ -189,6 +189,7 @@ Premade assets every project can use: models, textures, sounds, icons, fonts and
 - **Open** one for its pictures, sounds, licence and files. Download a single file or everything as a zip, or copy the
   `pb res get` command for a session.
 - **Add a resource** takes files or a whole folder. Sessions add theirs with `pb res add`. Only you can delete one.
+  It asks before adding files the library has already, and identical files take up space once.
 
 If the list says it comes from the backup, the database is not answering: searching and downloading still work.
 

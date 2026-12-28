@@ -154,7 +154,8 @@ included. `data/research-settings.json`: `{warnDays, staleDays}` (30 and 90 unle
 
 MongoDB, database `project-boards` (or `PB_MONGO_DB`), collection `resources`, one document each: `{_id, title, kind, tags,
 description, licence: {name, ship, note}, source, author, project, preview, files: [{path, size, sha256, crc32, at}], created,
-createdBy, updated, version}`. The files are on disk in `resources/files/<_id>/<path>`. The server is the only writer; it keeps
+createdBy, updated, version}`. The files are on disk in `resources/files/<_id>/<path>`;
+identical ones are hard links to one copy (where the disk has them), so copy the folder with `rsync -aH` or `cp -a` to keep that. The server is the only writer; it keeps
 the records in memory and searches them there.
 
 After every change (within seconds) `resources/catalogue.json` is rewritten with every record, `_id` as `id`. The copy from the
