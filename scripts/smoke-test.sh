@@ -466,6 +466,17 @@ if [ -n "${PB_TEST_MONGO_URL:-}" ]; then
 	check "the zip opens" sh -c "curl -fsS $RB/api/resources/oak-floorboards-seamless/zip -o z.zip && node -e '
 		const b = require(\"fs\").readFileSync(\"z.zip\"), n = b.readUInt16LE(b.length - 12), at = b.readUInt32LE(b.length - 6);
 		if (n !== 4 || b.readUInt32LE(at) !== 0x02014b50) process.exit(1);' && if command -v unzip >/dev/null; then unzip -tq z.zip; fi"
+	zipped() { # <file> <entries>: opens, and holds that many
+		node -e 'const b = require("fs").readFileSync(process.argv[1]); if (b.readUInt16LE(b.length - 12) !== Number(process.argv[2])) process.exit(1);' "$1" "$2" && { ! command -v unzip >/dev/null || unzip -tq "$1"; }
+	}
+	curl -fsS "$RB/api/resources/oak-floorboards-seamless/zip?path=textures/" -o folder.zip
+	check "one folder as a zip" zipped folder.zip 2
+	PICK=$(curl -fsS -X POST -H 'Content-Type: application/json' -d '{"paths":["textures/oak_normal.png","empty.txt"]}' "$RB/api/resources/oak-floorboards-seamless/zip" | sed -n 's/.*"url": *"\([^"]*\)".*/\1/p')
+	curl -fsS "$RB$PICK" -o pick.zip
+	check "chosen files as a zip" zipped pick.zip 2
+	check "a choice belongs to its resource" sh -c "test \"\$(curl -s -o /dev/null -w '%{http_code}' '$RB/api/resources/footsteps-on-gravel/zip?${PICK#*\?}')\" = 410"
+	check "no zip from outside the folder" sh -c "! curl -fsS '$RB/api/resources/oak-floorboards-seamless/zip?path=../footsteps-on-gravel'"
+	check "a zip over 4 GB" node "$ROOT/scripts/zip64-test.js"
 	check "add to it" sh -c "echo rough >\"$WORK/oak_rough.png\" && \"$PB\" res add \"$WORK/oak_rough.png\" --id oak-floorboards-seamless | grep -q '5 files'"
 	check "no silent overwrite" sh -c "echo other >\"$WORK/oak_rough.png\" && ! \"$PB\" res add \"$WORK/oak_rough.png\" --id oak-floorboards-seamless && \"$PB\" res add \"$WORK/oak_rough.png\" --id oak-floorboards-seamless --replace"
 	# Identical files are kept once, and never at the cost of the resource that had them first.
@@ -481,6 +492,27 @@ if [ -n "${PB_TEST_MONGO_URL:-}" ]; then
 	check "pb res says what that saves" sh -c "\"$PB\" res | grep -q 'saved by keeping identical files once'"
 	check "deleting one leaves its twin" sh -c "curl -fsS -X DELETE -H 'X-PB-Actor: user' $RB/api/resources/mixed-bag && \"$PB\" res get oak-floorboards-seamless oak_albedo.png --out \"$WORK/got/twin\" && test \"\$(cat \"$WORK/got/twin/textures/oak_albedo.png\")\" = albedo"
 	check "nothing left behind in uploads" sh -c "test -z \"\$(ls \"$RD/resources/uploads\")\""
+	check "one file in any pack" sh -c "\"$PB\" res files oak normal | grep -q '^oak-floorboards-seamless  textures/oak_normal.png' && \"$PB\" res files --ext glb | grep -q '1 of 1 files'"
+	check "a pack's name alone is not every file in it" sh -c "\"$PB\" res files seamless plank | grep -q 'floor plank.glb' && ! \"$PB\" res files seamless | grep -q albedo"
+	check "names written together are found" sh -c "echo creak >\"$WORK/DoorCreak01.txt\" && \"$PB\" res add \"$WORK/DoorCreak01.txt\" --id footsteps-on-gravel >/dev/null && \"$PB\" res files creak door | grep -q '^footsteps-on-gravel  DoorCreak01.txt'"
+	check "a family on several" sh -c "\"$PB\" res edit oak-floorboards-seamless footsteps-on-gravel --family 'Test  House' && \"$PB\" res --family 'test house' | grep -q '2 of 2'"
+	check "one card for it" sh -c "curl -fsS '$RB/api/resources?group=1&facets=1' | tr -d ' \n\t' | grep -q '\"total\":1,\"items\":\[{\"family\":\"TestHouse\",\"count\":2'"
+	check "a search still finds each" sh -c "curl -fsS '$RB/api/resources?group=1&q=oak' | tr -d ' \n\t' | grep -q '\"id\":\"oak-floorboards-seamless\"'"
+	mkdir -p "$WORK/many/one" "$WORK/many/two"; echo 1 >"$WORK/many/one/a.txt"; echo 2 >"$WORK/many/two/b.txt"; cp "$WORK/pack/textures/oak_albedo.png" "$WORK/many/"
+	printf '{"defaults":{"kind":"other","licence":"CC0","family":"Many"},"resources":[{"files":"one","title":"First of many"},{"files":"two","title":"Second of many","tags":["b"]},{"files":"oak_albedo.png","title":"Had already"}]}' >"$WORK/many/list.json"
+	printf '[{"files":"one","title":"First of many"},{"files":"gone","title":"No such","kind":"noise","licence":"CC0"}]' >"$WORK/many/bad.json"
+	check "a list with mistakes adds nothing" sh -c "! \"$PB\" res add --from \"$WORK/many/bad.json\" >\"$WORK/many/out\" 2>&1 && grep -q 'no kind; no licence' \"$WORK/many/out\" && grep -q 'no such file' \"$WORK/many/out\" && ! \"$PB\" res show first-of-many"
+	check "a dry run adds nothing" sh -c "\"$PB\" res add --from \"$WORK/many/list.json\" --dry-run | grep -q '2 to add, 1 left out' && ! \"$PB\" res show first-of-many"
+	check "a list goes in" sh -c "\"$PB\" res add --from \"$WORK/many/list.json\" | grep -q '2 of 2  added second-of-many' && \"$PB\" res show second-of-many | grep -q 'family: Many'"
+	echo 3 >"$WORK/many/two/c.txt"
+	check "run again, it carries on" sh -c "\"$PB\" res add --from \"$WORK/many/list.json\" | grep -q '1 to carry on with, 1 there already' && \"$PB\" res show second-of-many | grep -q '^2 files'"
+	check "and they can be deleted" sh -c "for i in first-of-many second-of-many; do curl -fsS -X DELETE -H 'X-PB-Actor: user' $RB/api/resources/\$i || exit 1; done"
+	if command -v ffmpeg >/dev/null; then
+		ffmpeg -v error -y -f lavfi -i sine=d=1 "$WORK/beep.wav"
+		check "a sound gets a picture" sh -c "\"$PB\" res add \"$WORK/beep.wav\" --title Beep --kind sound --licence CC0 && curl -fsS $RB/api/resources/beep | grep -q '\"preview\": *\"_preview.jpg\"' && \"$PB\" res preview beep"
+		check "and its length" sh -c "\"$PB\" res show beep | grep -q 'beep.wav  1.0 s'"
+		check "and no more when not wanted" sh -c "curl -fsS -X DELETE -H 'X-PB-Actor: user' $RB/api/resources/beep && \"$PB\" res add \"$WORK/beep.wav\" --title Beep --kind sound --licence CC0 --no-preview && curl -fsS $RB/api/resources/beep | grep -q '\"preview\": *\"\"' && curl -fsS -X DELETE -H 'X-PB-Actor: user' $RB/api/resources/beep"
+	fi
 	check "edit" sh -c "\"$PB\" res edit footsteps-on-gravel --ship yes --licence-note 'own recording' && \"$PB\" res footsteps | grep -q 'ship: yes'"
 	SUM=$(printf 'abcdef' | sha256sum | cut -d' ' -f1); UP="$RB/api/resources/footsteps-on-gravel/files?path=r.txt&size=6&sha256=$SUM"
 	check "an upload that broke off resumes" sh -c "printf abc | curl -fsS -X PUT --data-binary @- '$UP&offset=0' | grep -q '\"have\": *3' && printf abc | curl -sS -X PUT --data-binary @- '$UP&offset=0' | grep -q '\"have\": *3' && printf def | curl -fsS -X PUT --data-binary @- '$UP&offset=3' | grep -q '\"done\": *true'"

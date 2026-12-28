@@ -56,6 +56,12 @@ change, so a copy of the data folder is a complete backup. If MongoDB stops, sea
 the server tries again every 30 seconds. If its database is lost, start with an empty one: the server fills it from the copy.
 Uploads stop while less than 2 GB of disk would be left.
 
+Preview pictures are made by `pb` on the PC that adds the files, never on the server, with what that PC has: Blender for models
+(found on the PATH, through its menu entry, or in `PB_BLENDER`), ffmpeg for sounds and fonts, Ghostscript for EPS, AI and PDF,
+ImageMagick for PSD. Without the tool the resource goes in without a picture and says so; `pb res preview <id>` makes it later.
+
+The 3D view is three.js, served by the board itself from `public/vendor/three`. `scripts/vendor-three.sh` rebuilds it for a newer version.
+
 ## Updating from the page
 
 Signed in, the **Updates** button checks GitHub for a newer release and installs it. It needs a browser session: `pb`, app

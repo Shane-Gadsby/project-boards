@@ -175,7 +175,7 @@ function routeFromHash() {
 }
 
 function setHash() {
-	const h = `#/${encodeURIComponent(state.slug)}/${state.tab}${state.tab === 'docs' && state.doc && state.doc.id ? `/${encodeURIComponent(state.doc.id)}` : state.tab === 'resources' && shelf.open ? `/${encodeURIComponent(shelf.open.id)}` : ''}`;
+	const h = `#/${encodeURIComponent(state.slug)}/${state.tab}${state.tab === 'docs' && state.doc && state.doc.id ? `/${encodeURIComponent(state.doc.id)}` : state.tab === 'resources' && shelfAt() ? `/${encodeURIComponent(shelfAt())}` : ''}`;
 	if (location.hash !== h) {
 		history.replaceState(null, '', h);
 	}
@@ -1555,7 +1555,7 @@ async function init() {
 		await openDoc(r.docId);
 	}
 	if (state.tab === 'resources' && r.docId) {
-		await openShelf(r.docId);
+		await shelfGo(r.docId);
 	}
 }
 
@@ -3020,8 +3020,8 @@ window.addEventListener('hashchange', () => {
 	if (r.tab === 'docs' && r.docId && (!state.doc || state.doc.id !== r.docId)) {
 		openDoc(r.docId);
 	}
-	if (r.tab === 'resources' && r.docId && (!shelf.open || shelf.open.id !== r.docId)) {
-		openShelf(r.docId);
+	if (r.tab === 'resources' && r.docId && shelfAt() !== r.docId) {
+		shelfGo(r.docId);
 	}
 });
 setInterval(() => scheduleRender('handoffs'), 60000); // keep "x min ago" fresh

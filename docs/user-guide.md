@@ -185,9 +185,17 @@ Premade assets every project can use: models, textures, sounds, icons, fonts and
 
 - **Search** by what you need ("wood floor", "footstep"). Every word has to match; when nothing has them all, the closest are
   shown. The buttons under it narrow the list to one kind, and the menu beside it to what may ship.
+- **Packs | Files**: Files searches single files across every pack ("door creak"). Play a sound, see a picture, turn a model
+  round or download the file straight from the list; the pack's name opens the pack.
+- Packs that belong together can share a **family**. They then show as one card, such as "Kenney (69 packs)", that opens into
+  its members. A search still finds each pack by itself. Set it with **Edit**.
 - Each card shows whether it **can ship** in a finished product: yes, with conditions, not checked, or reference only.
-- **Open** one for its pictures, sounds, licence and files. Download a single file or everything as a zip, or copy the
-  `pb res get` command for a session.
+- **Open** one for its pictures, sounds, licence and files. Download a single file, a folder, the files you tick,
+  or everything as a zip of any size, or copy the `pb res get` command for a session.
+- Every sound in the file list has a **play button** and its length. The up and down keys play the one before or the next, so filter for
+  "gravel heavy" and press down to hear only those.
+- **View in 3D** on a model (GLB, glTF, FBX, OBJ): drag to turn it, scroll to zoom, and see its wireframe, bones and animations. Under
+  it are its triangles, size, bones and animations. Nothing is loaded until you press it.
 - **Add a resource** takes files or a whole folder. Sessions add theirs with `pb res add`. Only you can delete one.
   It asks before adding files the library has already, and identical files take up space once.
 
