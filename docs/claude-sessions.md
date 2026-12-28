@@ -27,6 +27,7 @@ A session working on a registered project:
 7. **Marks shared resources busy** while using them (`pb busy <lane|all> "..."`, `--clear` after); the GPU, which every
    project shares, is a named lock (`pb lock gpu "bench"`, `pb unlock gpu`).
    **Checks `pb research --grep "<words>"` before researching something itself**, and adds what it finds (`pb research put <file>`).
+   **Checks `pb res <words>` before making, downloading or buying an asset**, and shares reusable ones (`pb res add`).
 8. **Has saved the memory note** from `/onboard/<slug>` in the project's auto-memory, so every later session does all of
    the above.
 
@@ -111,6 +112,8 @@ baseline live). The server comes from `PB_URL`, else `.project-boards.json` (`pb
 | `pb lock <name> [--ttl 30m] [--max 20m] ["what for"] [--wait [--timeout 30m]]`, `pb unlock <name> [--force]`, `pb locks` | Named locks shared by every project. Refused while another session holds one; `--wait` queues for it. Held by the session, renewed by its calls, run out after the time limit (default 60 min). `--max` is a hard end nothing renews. `pb locks --log` lists past holds and waits. The page shows held locks in its header. |
 | `pb research [--tag t] [--grep text]`, `pb research <id> [--version n] [--history]` | Research already done, for every project: title, age, tags / one entry in full with its age and warning (OLD past 30 days since last checked, STALE past 90). |
 | `pb research put <file>`, `pb research outcomes <id> <file>`, `pb research checked <id> [--note]` | Add an entry or a new version (markdown with a `---` header: title, question, sources, tags, projects, produced-by, id; then the findings, and after a `# Outcomes` line the outcomes) / set the full outcomes once the research is finished (an entry with outcomes reads as finished) / record that the findings were re-verified. `pb update <task> --research <id>` logs which entry a task relied on. |
+| `pb res <words> [--kind <k>] [--ext <e>] [--tag <t>] [--shippable] [--limit N]`, `pb res show <id> [--files]`, `pb res get <id> [<pattern>...] [--out <dir>]` | Premade assets every project can use: search (one line each, best first) / details / download all or the files that match, with a SOURCE.md carrying the licence. |
+| `pb res add <file\|folder>... --title <t> --kind <k> --licence <name> [--tag a,b] [--desc] [--source] [--author] [--ship yes\|conditions\|check\|no] [--licence-note] [--preview <image>] [--id <id>]`, `pb res edit <id> ...` | Share an asset, or add files to one (`--id`; run again to resume). Files the library has already are reported, not added twice. |
 | `pb agents` | The sub-agent limit, tasks being worked on, and their non-lead owners. |
 
 ### Tasks

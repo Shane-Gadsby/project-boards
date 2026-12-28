@@ -9,6 +9,7 @@ your answers from it.
 | **Tasks** tab | Every task of the selected project in three columns: Not started, Being worked on, Complete. |
 | **Docs** tab | The project's documents (specs, reports, diagrams, HTML pages, data): Claude writes them with `pb doc put`, you read, edit, present and share them. |
 | **Reports** tab | What a build out in the world sends back (crashes, diagnostics, testers' notes). Builds send with an ingest key: write-only, one project, reads nothing. |
+| **Resources** tab | Premade assets every project can use (models, textures, sounds, icons, fonts), with their licences: sessions search with `pb res <words>`, download with `pb res get`, share with `pb res add`. |
 | **Hand-offs** tab | What a session needs from you: decisions with a default, typed answers, screenshots and videos to judge, hands-on test steps, and a box to message Claude. Your answers wait in the project's inbox until Claude acknowledges them. |
 | **Project dropdown** | Switch projects; **+ Add a project...** registers one. |
 | **Gear** | The project's settings, including **sub-agents allowed at once** (0-10, default 0). |
@@ -56,7 +57,8 @@ A new board on RHEL 8 or 9: `<board>/install-rhel` and `scripts/make-dist.sh`.
 
 ## Running one
 
-Node.js 18 or newer, no packages, no database:
+Node.js 18 or newer, no packages, no database (only the Resources tab needs a MongoDB:
+[docs/operations.md](docs/operations.md#resources-premade-assets)):
 
 ```bash
 PB_AUTH=off PB_HOST=127.0.0.1 node server.js     # a local trial on http://127.0.0.1:4780

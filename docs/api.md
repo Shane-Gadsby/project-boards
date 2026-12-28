@@ -292,6 +292,26 @@ Both are global (no project in the path). Reads of research carry `ageDays`, `ch
 
 Page events: `{type: "research", action: "put|checked|delete|settings", id}` and `{type: "locks", record: [...]}` are sent on every project's stream.
 
+## Resources
+
+Premade assets, global like research. Off (`state: "off"`, writes 503) until the server has a MongoDB: see
+[operations.md](operations.md#resources-premade-assets). While MongoDB is away `state` is `readonly`: reads work, writes are 503.
+
+| Method | Path | Body or query | Returns |
+|---|---|---|---|
+| GET | `/api/resources` | `?q=<words>&kind=&tag=&ext=&ship=yes,conditions&limit=50&from=0&facets=1` | `{state, total, partial?, items: [{id, kind, title, ship, licence, files, bytes, formats, tags, preview, updated}]}`, best match first, newest first without `q`. Every word must match; `partial: true` means none had them all and these are the closest. `facets` adds `{all, kinds, bytes}`; `limit=0&facets=1` is only the counts |
+| POST | `/api/resources` | `{title, kind, licence, ship?, licenceNote?, tags?, description?, source?, author?, project?, id?}` | 201 the resource. `kind`: model, texture, material, hdri, sprite, tileset, animation, icon, ui, font, image, vector, sound, music, voice, shader, template, code, other. `ship`: yes, conditions, check, no; left out, it is read from the licence's name. `id` is made from the title. 409 when it exists |
+| POST | `/api/resources/known` | `{sha256: [...]}` | `{known: {<sha256>: {id, path}}}`: the files the library has already |
+| GET | `/api/resources/{id}` | | the resource with `files: [{path, size, sha256, crc32, at}]` |
+| PATCH | `/api/resources/{id}` | any field above, and `preview` (the path of one of its images) | the resource |
+| PUT | `/api/resources/{id}/files` | raw bytes; `?path=&size=<whole file>&offset=<this chunk's start>&sha256=&replace=1` | One file in chunks of up to 64 MB, 4 GB in all. `{done: false, have}` until the last chunk, then 201 `{done: true, file}`. 409 with `{have}`: carry on from that byte. 409 without: the path is taken by other contents (`replace=1`). 422: the hash does not match |
+| GET | `/api/resources/{id}/file/{path}` | `?dl=1` | the file, with Range; sandboxed, so a stored page cannot act as the board |
+| GET | `/api/resources/{id}/zip` | | everything in one zip, up to 4 GB |
+| DELETE | `/api/resources/{id}`, `/api/resources/{id}/files?path=` | | the signed-in user only |
+
+A limited token with the `read` scope can search and download; adding needs a full token. Page event:
+`{type: "resource", action: "put|delete|state", id}` on every project's stream.
+
 ## Media
 
 | Method | Path | Body | Returns |
@@ -304,7 +324,7 @@ Page events: `{type: "research", action: "put|checked|delete|settings", id}` and
 `GET {p}/events` is a Server-Sent Events stream for the page: first `{type: "hello", seq}`, then one event per change:
 
 ```json
-{"seq": 42, "at": "...", "type": "task|handoff|doc|report|key|project|rules|watchers|research|locks", "action": "create|update|delete|answer|ack", "actor": "user|session|import", "id": "...", "record": {...}}
+{"seq": 42, "at": "...", "type": "task|handoff|doc|report|key|project|rules|watchers|research|resource|locks", "action": "create|update|delete|answer|ack", "actor": "user|session|import", "id": "...", "record": {...}}
 ```
 
 A `watchers` event (`{type: "watchers", record: <neededBy map>}`) is sent when a project starts or stops waiting on

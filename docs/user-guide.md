@@ -179,6 +179,19 @@ anything that opens a window, plays sound, uses the GPU or measures speed, and s
 | **Change for this project only** | Saves a copy for this project; every other project keeps the global text. |
 | **History** | Every saved version (the last 50) with who saved it. |
 
+## Resources tab
+
+Premade assets every project can use: models, textures, sounds, icons, fonts and the like. It is the same for every project.
+
+- **Search** by what you need ("wood floor", "footstep"). Every word has to match; when nothing has them all, the closest are
+  shown. The buttons under it narrow the list to one kind, and the menu beside it to what may ship.
+- Each card shows whether it **can ship** in a finished product: yes, with conditions, not checked, or reference only.
+- **Open** one for its pictures, sounds, licence and files. Download a single file or everything as a zip, or copy the
+  `pb res get` command for a session.
+- **Add a resource** takes files or a whole folder. Sessions add theirs with `pb res add`. Only you can delete one.
+
+If the list says it comes from the backup, the database is not answering: searching and downloading still work.
+
 ## Reports tab
 
 What a build out in the world sent back: crash reports, diagnostics, a beta tester's notes. Nobody signs in to send

@@ -26,6 +26,7 @@ browser (the user)          Claude Code sessions
 | `lib/auth.js` | Logins: password check, sessions, app tokens, the device flow, rate limits, the mode. |
 | `lib/install.js` | The `/install` shell script and the `/install.ps1` PowerShell script for Windows. |
 | `lib/docs.js` | Docs: storage, versions and history, unread-by-Claude tracking, share links, raw content types. |
+| `lib/resources.js` | Premade assets: records in MongoDB, files on disk, search, chunked uploads, zip downloads, the catalogue's backup. |
 | `lib/reports.js` | Reports from builds out in the world, and the write-only ingest keys they arrive on (rate limits, rotation). |
 | `lib/whatsnew.js` | The `/whatsnew` page: what to tell a session that was enrolled before a feature existed. |
 | `public/render.js` | The markdown renderer and per-format doc rendering, shared by the board and the full-page view. |
@@ -112,6 +113,8 @@ header on every answer, which is how an old pb learns it should upgrade without 
 |---|---|
 | Node with no dependencies | Nothing to install or update on the server or clients; `pb` runs anywhere Node 18+ is. |
 | Flat files rather than PouchDB | One writer, small data; plain files are readable, diffable and trivially backed up. |
+| MongoDB for resources only | Asked for by the owner, who runs one already. The driver loads on first use, so a board without it still needs no packages. |
+| Resources searched in memory | One writer and a few thousand records: the same search works when MongoDB is away, from the JSON copy. |
 | A real server on the LAN rather than claude.ai artifacts | Several projects and machines share it; sessions read it with a CLI instead of an artifact database API; the user keeps one tab open for everything. |
 | Inbox + acknowledge instead of a "told" flag | The old boards marked answers as told when the user pressed Tell Claude, so a session filtering on it missed answers. Now an answer stays in the inbox until Claude says it acted. |
 | Free-text `state` with a derived column | Projects keep their own vocabulary ("ready-for-integration (results in ...)"); the board only needs the first word. |
