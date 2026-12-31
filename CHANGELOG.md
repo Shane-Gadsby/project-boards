@@ -9,7 +9,14 @@
   choose.
 - **Every colour is a token.** `public/themes.js` turns a theme's colours into the ones `style.css` uses, and moves any that would be
   hard to read. `scripts/themes-test.js` checks 66 pairs of colours in every theme.
-- **On a phone** a long path in a hand-off no longer makes the page scroll sideways.
+- **What needs you, on every project:** Hand-offs lists the other projects waiting for you, and the browser tab's title shows the total.
+- **Waiting hand-offs use the full width,** and the steps of one not started are folded away. Six that took 11,700 pixels take 1,400.
+- **An open task** says first what it is waiting for, with a link to the hand-off, then its details, then the log. The hand-over note is on
+  the Tasks tab.
+- **Smaller things:** Save stays in view in the settings; tabs for this project come before the shared ones; opening a task moves the keyboard
+  there and closing it moves back; a long task id no longer squeezes the title; a link to another project's tab keeps the right address.
+- **On a phone** a long path in a hand-off no longer makes the page scroll sideways, tasks waiting on you come first, and small arrows are
+  easier to press.
 
 ## 1.29.0 (2026-12-31)
 

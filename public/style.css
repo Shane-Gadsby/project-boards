@@ -255,7 +255,8 @@ main { max-width: var(--frame); margin: 0 auto; padding: var(--s6) var(--gutter)
 .task .thead .collapse::before { content: "\25BE"; }
 .task.collapsed .thead .collapse::before { content: "\25B8"; }
 .task .thead .collapse:hover { color: var(--accent); }
-.task .tid { flex: none; }
+.task .tid { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task .ttitle { min-width: 0; }
 .task.collapsed { padding-top: var(--s1); padding-bottom: var(--s1); }
 .task.collapsed .ttitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task.collapsed .tmeta { display: none; }
@@ -620,6 +621,37 @@ button.link { background: none; border: none; min-height: 0; color: var(--accent
 .usage-cost { width: 56px; font-variant-numeric: tabular-nums; font-weight: 550; }
 .budget-row label { margin-bottom: 0; }
 .budget-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); align-items: end; }
+
+/* What other projects are waiting for, above this one's. */
+.elsewhere { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-top: var(--s4); font-size: var(--t-sm); color: var(--muted); }
+.elsewhere[hidden] { display: none; }
+.elsewhere a { display: inline-flex; align-items: center; gap: var(--s2); min-height: var(--hit); padding: 0 var(--s3); border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--panel); color: var(--ink); text-decoration: none; }
+.elsewhere a:hover { border-color: var(--line-strong); }
+/* No lanes: the waiting cards fill the width, as the answered ones do. */
+#waiting.single { display: block; }
+#waiting.single > .lane { background: none; padding: 0; }
+#waiting.single .cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); align-items: start; }
+.lane { min-width: 0; }
+.step-fold > summary { cursor: pointer; font-weight: 600; min-height: var(--hit); display: list-item; line-height: var(--hit); }
+.handover-note { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--s2) var(--s4); margin-bottom: var(--s4); font-size: var(--t-sm); overflow-wrap: anywhere; }
+.handover-note summary { cursor: pointer; font-weight: 600; }
+.waiting-for { background: var(--accent-soft); border-radius: var(--r-sm); padding: var(--s2) var(--s3); margin-bottom: var(--s3); display: grid; gap: var(--s1); justify-items: start; }
+.waiting-for button { text-align: left; }
+.drawer:focus { outline: none; }
+.tab.shared { margin-left: var(--s3); position: relative; }
+.tab.shared::before { content: ""; position: absolute; left: calc(-1 * var(--s2)); top: 30%; height: 40%; border-left: 1px solid var(--line-strong); }
+#settings-form > menu { position: sticky; bottom: calc(-1 * var(--s6)); background: var(--panel); border-top: 1px solid var(--line); margin: var(--s4) calc(-1 * var(--s6)) calc(-1 * var(--s6)); padding: var(--s3) var(--s6); }
+@media (max-width: 1099px) { .column[data-status="waiting"] { order: -1; } }
+@media (max-width: 639px) {
+	.tab.shared { margin-left: 0; }
+	.elsewhere { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
+	.elsewhere > * { flex: none; }
+	.tab.shared::before { left: 0; }
+	.card h4 .collapse, .task .thead .collapse { position: relative; }
+	.card h4 .collapse::after, .task .thead .collapse::after { content: ""; position: absolute; inset: -11px; }
+	.message-opt { min-height: var(--hit); }
+	.message-box:not(:focus-within) #message-text:placeholder-shown { height: 44px; min-height: 0; overflow: hidden; }
+}
 
 /* Themes (themes.js): the prints some have round the page, and the picker. */
 .theme-print { display: none; }

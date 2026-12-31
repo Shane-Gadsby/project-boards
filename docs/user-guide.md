@@ -71,7 +71,7 @@ Kinds of hand-off:
 Notes and typed answers save automatically about a second after you stop typing. Nothing you type is lost when the page
 updates in the background.
 
-### Answered: not picked up yet
+### Sent and answered: not picked up yet
 
 Everything you answered (or wrote) that the session has not acknowledged. You can still change an answer here; a change
 after a session acknowledged puts it back in this list, so the session sees it again.
@@ -86,7 +86,18 @@ Answers a session has acted on, newest first, with "Picked up ..." and its note.
 filter box searches ids (H12 too), titles, questions, answers and notes. These can still be changed or cleared, which
 tells the sessions again.
 
+### Other projects waiting for you
+
+**Also waiting for you**, above the cards, lists every other project with hand-offs for you and how many. Click one to go there. The number in
+the browser tab's title is the total over all projects.
+
+With several hand-offs waiting, the steps of one you have not started are folded away: click **5 steps** to open them. Each step you
+answer is saved at once, and the card says how many are left.
+
 ## Tasks tab
+
+The last session's **hand-over note** is folded at the top. A task under **Waiting on a person** says first what it waits for, with
+a link to the hand-off when there is one.
 
 Three columns:
 

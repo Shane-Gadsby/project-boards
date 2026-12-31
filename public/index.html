@@ -36,8 +36,8 @@
 			<button class="tab" data-tab="handoffs" role="tab"><span class="ico" aria-hidden="true">&#9995;</span><span class="long">Hand-offs</span> <span class="badge" id="badge-handoffs"></span></button>
 			<button class="tab" data-tab="tasks" role="tab"><span class="ico" aria-hidden="true">&#9638;</span><span class="long">Tasks</span> <span class="badge muted" id="badge-tasks"></span></button>
 			<button class="tab" data-tab="docs" role="tab"><span class="ico" aria-hidden="true">&#128196;</span><span class="long">Docs</span> <span class="badge muted" id="badge-docs"></span></button>
-			<button class="tab" data-tab="procedures" role="tab"><span class="ico" aria-hidden="true">&#9745;</span><span class="long">Procedures</span><span class="short">Procs</span> <span class="badge muted" id="badge-procedures"></span></button>
 			<button class="tab" data-tab="reports" role="tab"><span class="ico" aria-hidden="true">&#9873;</span><span class="long">Reports</span> <span class="badge" id="badge-reports"></span></button>
+			<button class="tab shared" data-tab="procedures" role="tab"><span class="ico" aria-hidden="true">&#9745;</span><span class="long">Procedures</span><span class="short">Procs</span> <span class="badge muted" id="badge-procedures"></span></button>
 			<button class="tab" data-tab="research" role="tab" title="Research any project has done, with its age"><span class="ico" aria-hidden="true">&#128270;</span><span class="long">Research</span> <span class="badge muted" id="badge-research"></span></button>
 			<button class="tab" data-tab="resources" role="tab" title="Premade assets every project can use"><span class="ico" aria-hidden="true">&#128230;</span><span class="long">Resources</span><span class="short">Assets</span> <span class="badge muted" id="badge-resources"></span></button>
 			<button class="tab" data-tab="usage" role="tab" title="What the work cost in the last 30 days, by project"><span class="ico" aria-hidden="true">&#128200;</span><span class="long">Usage</span></button>
@@ -59,9 +59,10 @@
 				<label class="message-opt" title="Sessions are told at once and put this before their other work."><input type="checkbox" id="message-high"> High priority</label>
 			</div>
 		</div>
+		<nav id="elsewhere" class="elsewhere" aria-label="Other projects waiting for you" hidden></nav>
 		<h2 class="section-title">Waiting for you <span class="count" id="count-waiting"></span></h2>
 		<div id="waiting" class="lanes"></div>
-		<h2 class="section-title">Answered &mdash; not picked up yet <span class="count" id="count-answered"></span></h2>
+		<h2 class="section-title">Sent and answered, not picked up yet <span class="count" id="count-answered"></span></h2>
 		<div class="notify-bar" id="notify-bar" hidden>
 			<button id="notify-sessions" class="primary" title="Tell the sessions working on this project about your answers now">Tell sessions now</button>
 			<span class="hint" id="notify-status"></span>
@@ -78,6 +79,7 @@
 			<input id="task-filter" class="filter" placeholder="Filter tasks (id, title, owner, state)">
 			<button id="add-task">Add task</button>
 		</div>
+		<details id="handover-note" class="handover-note" hidden><summary></summary><div class="md"></div></details>
 		<div class="board">
 			<div class="column" data-status="todo"><h2>Not started <span class="count"></span></h2><div class="col-cards"></div></div>
 			<div class="column" data-status="active"><h2>Being worked on <span class="count"></span></h2><div class="col-cards"></div></div>
@@ -156,7 +158,7 @@
 	<section id="empty" class="empty" hidden></section>
 </main>
 
-<aside id="drawer" class="drawer" hidden>
+<aside id="drawer" class="drawer" role="dialog" aria-labelledby="drawer-title" tabindex="-1" hidden>
 	<div class="drawer-head"><h2 id="drawer-title"></h2><button class="icon" id="drawer-close" aria-label="Close">&times;</button></div>
 	<div id="drawer-body"></div>
 </aside>
@@ -178,8 +180,8 @@
 		<p class="hint">What one sub-agent may use. Its cost grows with the square of its length, so sessions split a package that would not fit.</p>
 		<label>Hand-off lanes <input name="lanes" placeholder="e.g. PC1, PC2 (blank for one list)"></label>
 		<label>Banner <input name="banner" placeholder="One line shown above the board"></label>
-		<label>Conventions <textarea name="conventions" rows="3" placeholder="This project's own working rules, one per line. Every session reads them at the start (pb start)."></textarea></label>
-		<label>Hand-over note <textarea name="handover" rows="2" placeholder="Where the last session stopped and what comes next. pb start prints it first; pb handover updates it."></textarea></label>
+		<label>Conventions <textarea name="conventions" rows="6" placeholder="This project's own working rules, one per line. Every session reads them at the start (pb start)."></textarea></label>
+		<label>Hand-over note <textarea name="handover" rows="6" placeholder="Where the last session stopped and what comes next. pb start prints it first; pb handover updates it."></textarea></label>
 		<div class="onboard">
 			<div>This project's instructions for a session:</div>
 			<code id="onboard-url"></code> <button type="button" id="copy-onboard">Copy</button>
