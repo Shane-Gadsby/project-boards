@@ -241,6 +241,62 @@ check "hook after a tool call" sh -c "echo '{\"session_id\":\"t1\",\"hook_event_
 has "it passes the message on" "hook test"
 check "hook again" sh -c "echo '{\"session_id\":\"t1\",\"hook_event_name\":\"Stop\"}' | \"$PB\" hook > \"$WORK/hook2\""
 check "told only once" sh -c "[ ! -s \"$WORK/hook2\" ]"
+# A sub-agent hears nothing: not after a tool call, not when it compacts; the lead still gets the message afterwards.
+curl -fsS -X POST "$BASE/api/projects/demo/message" -H "$J" -H 'X-PB-Actor: user' -d '{"text":"for the lead"}' >/dev/null
+check "hook in a sub-agent" sh -c "echo '{\"session_id\":\"t2\",\"agent_id\":\"a1\",\"hook_event_name\":\"PostToolUse\"}' | \"$PB\" hook > \"$WORK/hook3\"; [ ! -s \"$WORK/hook3\" ]"
+check "a sub-agent that compacted" sh -c "echo '{\"session_id\":\"t2\",\"transcript_path\":\"/x/t2/subagents/agent-1.jsonl\",\"source\":\"compact\",\"hook_event_name\":\"SessionStart\"}' | \"$PB\" hook > \"$WORK/hook3\"; [ ! -s \"$WORK/hook3\" ]"
+check "hook in its lead" sh -c "echo '{\"session_id\":\"t2\",\"hook_event_name\":\"Stop\"}' | \"$PB\" hook"
+has "the lead is told" "for the lead"
+# The worker budget, and the brief: long conventions are cut at the start, and one line each after a compaction.
+check "worker budget" "$PB" set --max-subagents 3 --worker-calls 60 --worker-context 150k
+check "pb settings has the budget" sh -c "\"$PB\" settings 2>\"$WORK/budget\" | node -e \"const b=JSON.parse(require('fs').readFileSync(0)).workerBudget; process.exit(b.calls === 60 && b.context === 150000 ? 0 : 1)\"; grep -q '60 calls and 150,000 tokens' \"$WORK/budget\""
+check "long conventions" "$PB" set --conventions "$(node -e "console.log('FIRST rule of all.\n' + 'Always do this one thing properly. '.repeat(60) + '\nLAST rule of all.')")"
+check "start" "$PB" start
+has "the brief has the budget" "sub-agents up to 3, 60 calls and 150,000 tokens of context for each"
+has "the brief cuts long conventions" "pb onboard --section conventions"
+cp "$WORK/out" "$WORK/brief"
+check "the cut part is not in it" sh -c "grep -q 'FIRST rule' \"$WORK/brief\" && ! grep -q 'LAST rule' \"$WORK/brief\""
+check "conventions in full" "$PB" onboard --section conventions
+has "with the end" "LAST rule of all"
+printf '{"type":"system","subtype":"compact_boundary"}\n{"type":"system","subtype":"compact_boundary"}\n{"type":"system","subtype":"compact_boundary"}\n' > "$WORK/t3.jsonl"
+check "brief after a compaction" sh -c "echo '{\"session_id\":\"t3\",\"source\":\"compact\",\"transcript_path\":\"$WORK/t3.jsonl\",\"hook_event_name\":\"SessionStart\"}' | \"$PB\" hook"
+has "it is the short one" "after a compaction"
+has "with every convention" "LAST rule of all"
+has "and says the session is long" "compacted 3 times"
+cp "$WORK/out" "$WORK/brief2"
+check "without the long parts" sh -c "grep -q 'Procedures (' \"$WORK/brief\" && ! grep -q 'Procedures (' \"$WORK/brief2\""
+"$PB" set --conventions "" --max-subagents 0 >/dev/null
+# A project whose folder is gone, and putting it right.
+mkdir -p "$WORK/lost" "$WORK/lost-master"
+"$PB" register lost --name Lost --path "$WORK/lost" >/dev/null 2>&1; rmdir "$WORK/lost"
+check "pb projects" "$PB" projects
+has "marks a missing folder" "folder missing here: pb project move lost"
+check "pb where in its new home" sh -c "cd \"$WORK/lost-master\" && \"$PB\" where"
+has "says so" "new home of lost"
+check "project move" "$PB" project move lost "$WORK/lost-master"
+check "found from there" sh -c "cd \"$WORK/lost-master\" && \"$PB\" where | grep -q 'project  lost' && ! \"$PB\" projects | grep -q 'folder missing'"
+check "only to a folder that is there" sh -c "! \"$PB\" project move lost \"$WORK/nowhere\""
+# pb usage: transcripts of a lead session and one worker, each call once, priced by model, tied to the task pb log names.
+U="$WORK/claude/projects/-repo"; mkdir -p "$U/s1/subagents"
+node -e "
+const fs = require('fs');
+const at = (min) => new Date(Date.now() - 3600000 + min * 60000).toISOString();
+const say = (id, min, model, u, content = []) => JSON.stringify({ type: 'assistant', cwd: process.argv[2], timestamp: at(min), message: { id, model, usage: u, content } });
+const opus = { input_tokens: 0, cache_creation_input_tokens: 100000, cache_read_input_tokens: 0, output_tokens: 10000, cache_creation: { ephemeral_1h_input_tokens: 100000 } };
+fs.writeFileSync(process.argv[1] + '/s1.jsonl', [say('m1', 0, 'claude-opus-5-6', { ...opus, output_tokens: 1 }), say('m1', 0, 'claude-opus-5-6', opus, [{ type: 'tool_use', name: 'Bash', input: { command: 'cd /x && pb log 1 \"done\"' } }]), JSON.stringify({ type: 'system', subtype: 'compact_boundary' })].join('\n') + '\n');
+const w = (n) => ({ input_tokens: 0, cache_creation_input_tokens: n, cache_read_input_tokens: 0, output_tokens: 0 });
+fs.writeFileSync(process.argv[1] + '/s1/subagents/agent-a.jsonl', [say('w1', 1, 'claude-sonnet-5-6', w(200000)), say('w2', 11, 'claude-sonnet-5-6', w(200000))].join('\n') + '\n');
+" "$U" "$WORK/repo"
+check "pb usage" env CLAUDE_CONFIG_DIR="$WORK/claude" "$PB" usage --json
+cp "$WORK/out" "$WORK/usage"
+# 100,000 written for an hour at \$8 and 10,000 out at \$20 = \$1.00; twice 200,000 written at \$2.50 = \$1.00, the second time only because 10 minutes had passed.
+check "it adds up" node -e "
+const r = JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8').replace(/^[^{]*/, '')), p = r.projects[0], near = (a, b) => Math.abs(a - b) < 1e-6;
+const ok = p.project === 'demo' && near(p.main, 1) && near(p.sub, 1) && p.workerCalls === 2 && p.workerContext === 200000 && p.again === 200000 && p.compactions === 1 && r.tasks[0].task === '1' && near(r.tasks[0].cost, 2);
+if (!ok) { console.log(JSON.stringify(r)); process.exit(1); }" "$WORK/usage"
+check "the board has it" sh -c "curl -fsS $BASE/api/usage | grep -q '\"demo/1\": *\"first task\"'"
+check "a worker over the budget is in the brief" sh -c "\"$PB\" start | grep -q 'Over the worker budget in the last day: 1 sub-agent '"
+same "a report needs a machine" 400 "$(code -X POST "$BASE/api/usage" -H "$J" -d '{"projects":[]}')"
 # A hands-on set reaches the inbox only once every step has an answer.
 check "ask a set" "$PB" ask --id set --title "Set" --question "Try" --step "one|ok" --step "two|ok"
 curl -fsS -X POST "$BASE/api/projects/demo/handoffs/set/answer" -H "$J" -H 'X-PB-Actor: user' -d '{"step":0,"state":"good"}' >/dev/null
@@ -511,6 +567,15 @@ if [ -n "${PB_TEST_MONGO_URL:-}" ]; then
 		ffmpeg -v error -y -f lavfi -i sine=d=1 "$WORK/beep.wav"
 		check "a sound gets a picture" sh -c "\"$PB\" res add \"$WORK/beep.wav\" --title Beep --kind sound --licence CC0 && curl -fsS $RB/api/resources/beep | grep -q '\"preview\": *\"_preview.jpg\"' && \"$PB\" res preview beep"
 		check "and its length" sh -c "\"$PB\" res show beep | grep -q 'beep.wav  1.0 s'"
+		# A big WAV is heard through a small OGG, made once; a small one is played as it is; the copy goes when the sound does.
+		ffmpeg -v error -y -f lavfi -i sine=d=30 -ac 2 "$WORK/long.wav"
+		check "a big sound" "$PB" res add "$WORK/long.wav" --title Long --kind sound --licence CC0
+		check "is heard as a small OGG" sh -c "curl -fsS $RB/api/resources/long/listen/long.wav -o \"$WORK/l.ogg\" && test \"\$(head -c 4 \"$WORK/l.ogg\")\" = OggS && test \$(wc -c <\"$WORK/l.ogg\") -lt 1000000"
+		check "kept for the next time" sh -c "test \$(ls \"$RD/resources/listening\" | wc -l) = 1 && curl -fsS -H 'Range: bytes=0-3' $RB/api/resources/long/listen/long.wav | grep -q OggS"
+		check "the download is the original" sh -c "curl -fsS '$RB/api/resources/long/file/long.wav?dl=1' | cmp - \"$WORK/long.wav\""
+		check "a small one as it is" sh -c "curl -fsS $RB/api/resources/beep/listen/beep.wav | cmp - \"$WORK/beep.wav\""
+		check "a broken one as it is" sh -c "curl -fsS $RB/api/resources/footsteps-on-gravel/listen/big.wav | cmp - \"$WORK/big.wav\""
+		check "the copy goes with the sound" sh -c "curl -fsS -X DELETE -H 'X-PB-Actor: user' $RB/api/resources/long && test -z \"\$(ls \"$RD/resources/listening\")\""
 		check "and no more when not wanted" sh -c "curl -fsS -X DELETE -H 'X-PB-Actor: user' $RB/api/resources/beep && \"$PB\" res add \"$WORK/beep.wav\" --title Beep --kind sound --licence CC0 --no-preview && curl -fsS $RB/api/resources/beep | grep -q '\"preview\": *\"\"' && curl -fsS -X DELETE -H 'X-PB-Actor: user' $RB/api/resources/beep"
 	fi
 	check "edit" sh -c "\"$PB\" res edit footsteps-on-gravel --ship yes --licence-note 'own recording' && \"$PB\" res footsteps | grep -q 'ship: yes'"

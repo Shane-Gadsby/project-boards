@@ -579,3 +579,38 @@ button.link { background: none; border: none; min-height: 0; color: var(--accent
 .shelf-pick .inline { display: flex; flex-wrap: wrap; font-weight: 400; }
 .shelf-pick input[type="file"] { border: none; padding: 0; max-width: 100%; }
 .shelf-progress { overflow-wrap: anywhere; font-size: var(--t-xs); }
+
+/* Usage tab: what the work cost, by day and by project (usage.js). */
+#usage-pane { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--s4); }
+#usage-pane .muted { color: var(--muted); }
+.usage-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s4) var(--s8); }
+.usage-total, .usage-part { font-size: var(--t-xl); line-height: 1.2; font-weight: 650; }
+.usage-from { margin-left: auto; font-size: var(--t-xs); }
+.usage-section { margin-top: var(--s6); }
+.usage-section h3 { font-size: var(--t-md); margin: 0 0 var(--s2); }
+.usage-chart { position: relative; --lead: var(--accent); --workers: var(--warn); }
+.usage-legend { display: flex; gap: var(--s4); font-size: var(--t-xs); margin-bottom: var(--s2); }
+.usage-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: var(--s1); }
+.usage-chart i.lead { background: var(--lead); }
+.usage-chart i.workers { background: var(--workers); }
+.usage-plot { display: flex; gap: var(--s2); }
+.usage-axis { display: flex; flex-direction: column; justify-content: space-between; height: 180px; font-size: var(--t-xs); color: var(--muted); text-align: right; line-height: 1; }
+.usage-bars { flex: 1; display: flex; min-width: 0; background: linear-gradient(var(--line), var(--line)) 0 0 / 100% 1px no-repeat, linear-gradient(var(--line), var(--line)) 0 90px / 100% 1px no-repeat, linear-gradient(var(--line), var(--line)) 0 179px / 100% 1px no-repeat; }
+.usage-day { flex: 1; min-width: 0; min-height: 0; border: none; border-radius: 0; background: none; padding: 0; display: block; position: relative; }
+.usage-day:hover, .usage-day:focus-visible { background: var(--accent-soft); }
+.usage-stack { height: 180px; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 2px; }
+.usage-stack i { width: min(24px, 70%); flex: none; }
+.usage-stack i:first-child { border-radius: 4px 4px 0 0; }
+.usage-date { display: block; height: 20px; font-size: var(--t-xs); color: var(--muted); white-space: nowrap; width: 0; padding-top: 2px; }
+.usage-tip { position: absolute; bottom: calc(100% - 20px); z-index: 2; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-sm); box-shadow: 0 4px 16px rgb(0 0 0 / 12%); padding: var(--s2) var(--s3); font-size: var(--t-xs); pointer-events: none; white-space: nowrap; }
+.usage-table th:not(:first-child), .usage-table td:not(:first-child) { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.usage-table td.over { font-weight: 650; }
+.usage-table td.over::before { content: "\25B2"; color: var(--warn); font-size: 9px; margin-right: var(--s1); vertical-align: 2px; }
+.usage-tasks { margin: 0; padding: 0; list-style: none; }
+.usage-tasks li { display: flex; gap: var(--s2); padding: var(--s1) 0; border-bottom: 1px solid #eef0f4; }
+.usage-tasks li > :not(.usage-title) { flex: none; }
+.usage-tasks a { color: var(--accent); }
+.usage-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-cost { width: 56px; font-variant-numeric: tabular-nums; font-weight: 550; }
+.budget-row label { margin-bottom: 0; }
+.budget-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); align-items: end; }

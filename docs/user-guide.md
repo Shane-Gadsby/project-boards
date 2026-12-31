@@ -201,6 +201,16 @@ Premade assets every project can use: models, textures, sounds, icons, fonts and
 
 If the list says it comes from the backup, the database is not answering: searching and downloading still work.
 
+## Usage tab
+
+What Claude Code's work cost in the last 30 days, at API list prices. On a plan it is not a bill, but it shows how fast the
+allowance goes and where. Run `pb usage` once on the PC where the work happens; after that it stays current by itself.
+
+- **By day**: lead sessions and sub-agents. Point at a day for its three dearest projects.
+- **By project**: **Calls each** and **Context each** are the median worker and the largest. A triangle marks a median over the project's
+  budget, which you set in the project's settings. **Paid twice** is context written again after a wait longer than the cache lasts.
+- **Dearest tasks**: a session counts towards the task its `pb log`, `pb done` and `pb update` calls name.
+
 ## Reports tab
 
 What a build out in the world sent back: crash reports, diagnostics, a beta tester's notes. Nobody signs in to send

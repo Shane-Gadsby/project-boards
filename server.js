@@ -26,10 +26,11 @@ const { searchBoard, staleBoard } = require('./lib/search');
 const machines = require('./lib/machines');
 const { createResearch } = require('./lib/research');
 const { createResources } = require('./lib/resources');
+const { createUsage } = require('./lib/usage');
 const { createLocks } = require('./lib/locks');
 const { createProcedures } = require('./lib/procedures');
 
-const VERSION = '1.28.0';
+const VERSION = '1.29.0';
 const ROOT = __dirname;
 const PORT = Number(process.env.PB_PORT || 4780);
 const HOST = process.env.PB_HOST || '0.0.0.0';
@@ -236,6 +237,14 @@ function lastSeq(dir) {
 	return 0;
 }
 
+// What one sub-agent may use (pb settings workerBudget): tool calls and peak context, in tokens. What a sub-agent costs grows
+// with the square of its length, so its size matters more than how many run at once.
+const WORKER_BUDGET = { calls: 80, context: 200000 };
+function workerBudget(b, had = WORKER_BUDGET) {
+	const v = b && typeof b === 'object' ? b : {};
+	return { calls: clampInt(v.calls, 1, 5000, had.calls), context: clampInt(v.context, 10000, 2000000, had.context) };
+}
+
 function normalizeProject(p) {
 	return {
 		slug: p.slug,
@@ -245,6 +254,7 @@ function normalizeProject(p) {
 		...(Object.keys(machines.clean(p.paths)).length ? { paths: machines.clean(p.paths) } : {}),
 		description: p.description || '',
 		maxSubagents: clampInt(p.maxSubagents, 0, 10, 0),
+		workerBudget: workerBudget(p.workerBudget),
 		lanes: Array.isArray(p.lanes) ? p.lanes.filter((l) => l && typeof l.id === 'string') : [],
 		banner: p.banner || '',
 		// The project's own working rules ("all code is braced GDScript"), on the board rather than in each machine's
@@ -445,6 +455,8 @@ const research = createResearch({ dataDir: DATA, writeJson, readJson, httpError,
 // Premade assets for every project: records in MongoDB, files on disk (lib/resources.js).
 const resources = createResources({ dataDir: DATA, dir: process.env.PB_RESOURCES_DIR || '', mongoUrl: process.env.PB_MONGO_URL || '', mongoDb: process.env.PB_MONGO_DB || '', writeJson, readJson, httpError, now, idRe: ID_RE,
 	onChange: (action, id) => broadcastAll({ type: 'resource', action, id }) });
+// What the work cost, as each PC reported it (lib/usage.js).
+const usage = createUsage({ dataDir: DATA, writeJson, readJson, httpError, now, onChange: () => broadcastAll({ type: 'usage' }) });
 const locks = createLocks({ dataDir: DATA, readJson, writeJson, httpError, now, lease: automations.lease, ttlDefaultMin: automations.CFG.lockTtlMin, onChange: (list) => broadcastAll({ type: 'locks', record: list }) });
 automations.onSweep(locks.sweep);
 
@@ -1797,6 +1809,21 @@ function serveFile(res, file, req) {
 	fs.createReadStream(file).pipe(res);
 }
 
+// The titles of the tasks the usage reports name, for the page.
+function usageTitles() {
+	const out = {};
+	for (const m of usage.list()) {
+		for (const t of m.tasks || []) {
+			const proj = projects.get(t.project);
+			const task = proj && proj.tasks.get(t.task);
+			if (task) {
+				out[`${t.project}/${t.task}`] = task.title;
+			}
+		}
+	}
+	return out;
+}
+
 function getProject(slug) {
 	const p = projects.get(slug);
 	if (!p) {
@@ -2276,6 +2303,14 @@ async function route(req, res) {
 			const by = actor === 'user' ? 'the user' : [actor, session].filter(Boolean).join(' ');
 			return resources.route(req, res, method, parts.slice(2), url.searchParams, { actor, by, userOnly, readBody, serveFile, send });
 		}
+		if (a === 'usage' && !slug) {
+			if (method === 'GET') {
+				return send(res, 200, { machines: usage.list(), titles: usageTitles() });
+			}
+			if (method === 'POST') {
+				return send(res, 200, usage.put(await readBody(req, { limit: 4 * 1024 * 1024 })));
+			}
+		}
 		if (a === 'rules' && !slug) {
 			if (method === 'GET') {
 				return send(res, 200, globalRules);
@@ -2428,6 +2463,9 @@ async function route(req, res) {
 					}
 					if (body.maxSubagents !== undefined) {
 						m.maxSubagents = clampInt(body.maxSubagents, 0, 10, m.maxSubagents);
+					}
+					if (body.workerBudget !== undefined) {
+						m.workerBudget = workerBudget(body.workerBudget, m.workerBudget);
 					}
 					if (body.lanes !== undefined) {
 						m.lanes = (Array.isArray(body.lanes) ? body.lanes : []).map((l) => (typeof l === 'string' ? { id: slugify(l), name: l } : { id: slugify(l.id || l.name), name: String(l.name || l.id) }));

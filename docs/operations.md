@@ -60,6 +60,9 @@ Preview pictures are made by `pb` on the PC that adds the files, never on the se
 (found on the PATH, through its menu entry, or in `PB_BLENDER`), ffmpeg for sounds and fonts, Ghostscript for EPS, AI and PDF,
 ImageMagick for PSD. Without the tool the resource goes in without a picture and says so; `pb res preview <id>` makes it later.
 
+A WAV or FLAC over 1 MB is played on the page from a small OGG, which the server makes with ffmpeg the first time and keeps in
+`resources/listening/`. Without ffmpeg on the server the page plays the original. The folder can be deleted at any time.
+
 The 3D view is three.js, served by the board itself from `public/vendor/three`. `scripts/vendor-three.sh` rebuilds it for a newer version.
 
 ## Updating from the page

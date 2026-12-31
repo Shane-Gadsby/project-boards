@@ -10,6 +10,8 @@ data/
   mongo.json                      optional: {url, db} of the MongoDB that holds the resources
   resources/files/<id>/<path>     premade assets: the files
   resources/catalogue.json        every resource's record, a full copy of what MongoDB holds; backups/ has the last 30 days
+  resources/listening/<sha256>.ogg  small copies of big sounds, for playing on the page; made again when missing
+  usage/<machine>.json            what the work cost, as that PC last reported it (pb usage)
   resources/uploads/              files part way through coming in (dropped after 3 days)
   locks.json                      the held named locks (every project's)
   watchers.json                   who is waiting on which tasks (dependency checks with a `from`)
@@ -44,6 +46,7 @@ character outside `A-Za-z0-9._-` replaced by `_`.
 | `path` | string | The folder the project was registered with; `pb` matches it against the current directory when this machine has no entry in `paths`. |
 | `paths` | object | Optional. `{<machine id>: {name, path}}`: each PC's own folder for the project (`pb register`, `pb set --path`). A PATCH merges it; `{"<id>": null}` forgets one. |
 | `maxSubagents` | 0-10 | Sub-agents a session may run at once (default 0). |
+| `workerBudget` | `{calls, context}` | What one sub-agent may use: tool calls (default 80) and peak context in tokens (default 200,000). |
 | `lanes` | `[{id, name}]` | Hand-off columns; empty for one list. |
 | `banner` | string | One line under the top bar. |
 | `busy` | `{"<lane>|all": {text, since}}` | "A session is using this" strips. |
