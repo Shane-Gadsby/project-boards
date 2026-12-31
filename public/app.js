@@ -142,7 +142,24 @@ function pickerLabel(p) {
 	return `${p.name}${n ? ` (${n})` : ''}`;
 }
 
+// What waits for the user on every project: the other ones as links above this project's, the total in the title.
+function renderElsewhere() {
+	const count = (p) => (p.slug === state.slug && state.project && state.project.slug === p.slug ? localCounts().waiting : p.counts.waiting);
+	const open = state.projects.filter((p) => !p.archived && count(p));
+	const total = open.reduce((n, p) => n + count(p), 0);
+	document.title = total ? `(${total}) Project Boards` : 'Project Boards';
+	const others = open.filter((p) => p.slug !== state.slug).sort((a, b) => count(b) - count(a));
+	const html = others.length ? `<span>Also waiting for you:</span>${others.map((p) => `<a href="#/${encodeURIComponent(p.slug)}/handoffs">${esc(p.name)} <span class="badge">${count(p)}</span></a>`).join('')}` : '';
+	const box = $('#elsewhere');
+	if (box.dataset.html !== html) { // left alone when nothing changed, so a focused link keeps its focus
+		box.dataset.html = html;
+		box.innerHTML = html;
+		box.hidden = !html;
+	}
+}
+
 function renderPicker() {
+	renderElsewhere();
 	const sel = $('#project');
 	const active = state.projects.filter((p) => !p.archived);
 	const archived = state.projects.filter((p) => p.archived);
@@ -574,6 +591,12 @@ function renderHeader() {
 	if (!p) {
 		return;
 	}
+	const note = $('#handover-note');
+	note.hidden = !(p.handover && p.handover.text);
+	if (!note.hidden) {
+		$('summary', note).textContent = `Hand-over note, ${ago(p.handover.at)}`;
+		$('.md', note).innerHTML = md(p.handover.text);
+	}
 	const banner = $('#banner');
 	banner.hidden = !p.banner;
 	banner.textContent = p.banner || '';
@@ -589,6 +612,7 @@ function renderHeader() {
 function renderTabs() {
 	for (const b of $$('.tab')) {
 		b.classList.toggle('active', b.dataset.tab === state.tab);
+		b.setAttribute('aria-selected', String(b.dataset.tab === state.tab));
 	}
 	$('#tab-handoffs').hidden = state.tab !== 'handoffs';
 	$('#tab-tasks').hidden = state.tab !== 'tasks';
@@ -626,7 +650,6 @@ function renderBadges() {
 	$('#badge-tasks').textContent = active ? `${active} active` : '';
 	$('#badge-docs').textContent = docs || '';
 	$('#badge-reports').textContent = reports || '';
-	document.title = waiting ? `(${waiting}) Project Boards` : 'Project Boards';
 	renderPicker();
 }
 
@@ -761,6 +784,7 @@ function renderHandoffs() {
 		return lane;
 	}).filter(Boolean);
 	placeChildren(wrap, laneNodes);
+	wrap.classList.toggle('single', !ls.length);
 	$('#count-waiting').textContent = waiting.length ? `(${waiting.length})` : '';
 
 	renderKeyed($('#answered'), answered, (h) => h.id, (h) => `${h.version}:${h.state}`, renderHandoffCard);
@@ -792,13 +816,15 @@ function statusLine(h) {
 		const done = (h.steps || []).filter((_, i) => h.stepAnswers && h.stepAnswers[i] && h.stepAnswers[i].state).length;
 		// A session acted on it before: a change after that reaches the sessions at once (see inboxOf in server.js).
 		const told = h.ackedAt && h.userUpdatedAt > h.ackedAt;
-		return `<div class="status-line">${done} of ${steps} steps answered. ${told ? 'The sessions are told about this change.' : 'This is sent once every step has an answer.'}</div>`;
+		return `<div class="status-line">Saved: ${done} of ${steps} steps answered. ${told ? 'The sessions are told about this change.' : 'This is sent once every step has an answer.'}</div>`;
 	}
 	if (h.userUpdatedAt && (!h.ackedAt || h.userUpdatedAt > h.ackedAt)) {
 		return `<div class="status-line">You cleared your answer ${ago(h.userUpdatedAt)}; no session has seen that yet</div>`;
 	}
 	return '';
 }
+
+const stepsOpen = new Set(); // step lists the user has opened, kept when a card is drawn again
 
 function renderHandoffCard(h) {
 	const n = el(`<article class="card ${h.state} ${h.kind === 'message' ? 'message' : ''}"></article>`);
@@ -888,7 +914,15 @@ function renderHandoffCard(h) {
 			li.append(noteBox(h, `step:${i}`, 'Notes for this step', a.note || ''));
 			ol.append(li);
 		});
-		n.append(ol);
+		// With several waiting, the steps of one not started yet are folded away, so the list can be looked over.
+		const fold = el(`<details class="step-fold"><summary>${(h.steps || []).length} step${(h.steps || []).length === 1 ? '' : 's'}</summary></details>`);
+		const started = hasAnswer(h) || [...state.drafts.keys()].some((k) => k.startsWith(`${h.id}:`));
+		fold.open = started || stepsOpen.has(h.id) || h.state !== 'pending' || localCounts().waiting < 2;
+		fold.addEventListener('toggle', () => (fold.open ? stepsOpen.add(h.id) : stepsOpen.delete(h.id)));
+		fold.append(ol);
+		if ((h.steps || []).length) {
+			n.append(fold);
+		}
 	} else if (h.kind === 'info') {
 		const row = el('<div class="actions"><button type="button">Dismiss</button></div>');
 		$('button', row).addEventListener('click', () => api('PATCH', P(`/handoffs/${encodeURIComponent(h.id)}`), { visible: false }).catch(alert));
@@ -1343,6 +1377,29 @@ function taskLinksHtml(t) {
 	return groups.length ? `<div class="task-links">${groups.map(([name, rows]) => `<h3>${esc(name)}</h3><ul>${rows.join('')}</ul>`).join('')}</div>` : '';
 }
 
+// What a waiting task waits for: the hand-offs about it that are still open, each a link to its card.
+function waitingForHtml(t) {
+	if (t.status !== 'waiting') {
+		return '';
+	}
+	const open = [...state.handoffs.values()].filter((h) => String(h.task ?? '') === String(t.id) && handoffState(h) === 'pending');
+	return `<div class="waiting-for"><strong>Waiting for</strong> ${open.length ? open.map((h) => `<button type="button" class="link" data-handoff="${esc(h.id)}">${esc(`${handoffRef(h)} ${h.title || h.question || ''}`.trim())}</button>`).join('') : `<span>${esc(t.waitingOn || 'No hand-off is attached. The details and log below may say.')}</span>`}</div>`;
+}
+
+function showHandoff(id) {
+	closeDrawer();
+	state.tab = 'handoffs';
+	renderTabs();
+	setHash();
+	const card = $(`#tab-handoffs .card[data-key="${CSS.escape(id)}"]`);
+	if (card) {
+		card.scrollIntoView({ block: 'start' });
+		$('button', card)?.focus({ preventScroll: true });
+	}
+}
+
+let drawerFrom = null; // what had the focus when the drawer opened, to give it back
+
 async function openTask(id, refresh = false) {
 	state.openTask = id;
 	if (!refresh) {
@@ -1379,12 +1436,15 @@ async function openTask(id, refresh = false) {
 	const logTools = [cutAt ? `<button type="button" class="link" id="log-earlier">Show ${cutAt} earlier entr${cutAt === 1 ? 'y' : 'ies'}</button>` : '',
 		hiddenCount ? `<button type="button" class="link" id="log-hidden">${state.logHidden ? 'Hide' : 'Show'} ${hiddenCount} hidden entr${hiddenCount === 1 ? 'y' : 'ies'}</button>` : ''].filter(Boolean).join(' ');
 	const summary = `<div class="summary"><div class="summary-head"><strong>Summary</strong> <button type="button" class="link" id="edit-summary">${t.summary ? 'edit' : 'add a summary'}</button></div>${t.summary ? `<div class="md">${md(t.summary)}</div>` : '<p class="hint">Where it stands, what was decided, what is left: read before the log.</p>'}</div>`;
-	$('#drawer-body').innerHTML = `<dl class="kv">${kv}</dl>${taskLinksHtml(t)}
+	$('#drawer-body').innerHTML = `${waitingForHtml(t)}<dl class="kv">${kv}</dl>${taskLinksHtml(t)}
 		<div class="edit-row"><input name="state" value="${esc(t.state)}" aria-label="State"><button type="button" id="save-state">Set state</button>
 		<select id="set-status" aria-label="Column"><option value="">Column from state</option><option value="todo">Not started</option><option value="active">Being worked on</option><option value="waiting">Waiting on a person</option><option value="done">Complete</option></select></div>
 		${summary}
-		${log || logTools ? `<div class="log">${logTools ? `<div class="logtools">${logTools}</div>` : ''}${log}</div>` : ''}
-		<div class="md">${t.body ? md(t.body) : '<p class="hint">No details.</p>'}</div>`;
+		<div class="md">${t.body ? md(t.body) : '<p class="hint">No details.</p>'}</div>
+		${log || logTools ? `<h3>Log</h3><div class="log">${logTools ? `<div class="logtools">${logTools}</div>` : ''}${log}</div>` : ''}`;
+	for (const b of $$('button[data-handoff]', drawer)) {
+		b.addEventListener('click', () => showHandoff(b.dataset.handoff));
+	}
 	$('#set-status').value = t.statusLocked ? t.status : '';
 	const taskUrl = P(`/tasks/${encodeURIComponent(t.id)}`);
 	const again = () => openTask(id, true);
@@ -1453,12 +1513,20 @@ async function openTask(id, refresh = false) {
 		}
 		api('PATCH', P(`/tasks/${encodeURIComponent(t.id)}`), body).catch((e) => alert(e.message));
 	});
-	drawer.hidden = false;
+	if (drawer.hidden) {
+		drawerFrom = document.activeElement;
+		drawer.hidden = false;
+		drawer.focus();
+	}
 }
 
 function closeDrawer() {
+	const within = $('#drawer').contains(document.activeElement);
 	$('#drawer').hidden = true;
 	state.openTask = null;
+	if (within && drawerFrom && drawerFrom.isConnected) {
+		drawerFrom.focus();
+	}
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -3024,6 +3092,11 @@ $('#lightbox').addEventListener('click', (e) => {
 window.addEventListener('hashchange', () => {
 	const r = routeFromHash();
 	if (r.slug && r.slug !== state.slug && state.projects.some((p) => p.slug === r.slug)) {
+		// The tab first: selectProject writes the address, and would put the old tab in it.
+		if (TABS.includes(r.tab)) {
+			state.tab = r.tab;
+			renderTabs();
+		}
 		selectProject(r.slug);
 	}
 	if (r.tab && r.tab !== state.tab && TABS.includes(r.tab)) {

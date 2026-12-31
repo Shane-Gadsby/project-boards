@@ -30,7 +30,7 @@ const { createUsage } = require('./lib/usage');
 const { createLocks } = require('./lib/locks');
 const { createProcedures } = require('./lib/procedures');
 
-const VERSION = '1.29.0';
+const VERSION = '1.30.0';
 const ROOT = __dirname;
 const PORT = Number(process.env.PB_PORT || 4780);
 const HOST = process.env.PB_HOST || '0.0.0.0';
@@ -1995,7 +1995,7 @@ function isPublic(parts) {
 		return ['health', 'auth', 'pb', 'shared', 'ingest'].includes(parts[1]);
 	}
 	// "s": a doc's share link (the token is the permission); doc.html and render.js are the page that shows it.
-	return ['login', 'login.js', 'style.css', 'pb', 'install', 'install.ps1', 'install-rhel', 'upgrade', 'enrol', 'enroll', 'onboard', 'deps', 'whatsnew', 's', 'doc.html', 'doc.js', 'render.js'].includes(parts[0]);
+	return ['login', 'login.js', 'style.css', 'themes.css', 'themes.js', 'pb', 'install', 'install.ps1', 'install-rhel', 'upgrade', 'enrol', 'enroll', 'onboard', 'deps', 'whatsnew', 's', 'doc.html', 'doc.js', 'render.js'].includes(parts[0]);
 }
 
 // Answers and messages are the user's words; an app token must not be able to put them in Claude's inbox.
