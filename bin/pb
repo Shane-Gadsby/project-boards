@@ -12,7 +12,7 @@ const crypto = require('crypto');
 const { execFileSync, spawn, spawnSync } = require('child_process');
 
 // Bump on every change: the server reads this line to publish the version (GET /api/pb), and pb upgrade compares it.
-const VERSION = '1.28.0';
+const VERSION = '1.29.0';
 
 // Where pb self-update looks: the latest published release, which has pb and pb.sha256 attached. Drafts and pre-releases
 // are not offered.
@@ -259,12 +259,13 @@ paths the board stores (pb add --file) are relative to the marker's folder.
   pb version [--local]              this pb's version, and whether the server has a newer one
   pb self-update [--check] [--yes]  check GitHub releases and, if the user agrees, install a newer pb
   pb upgrade [--force]              install the server's pb over this one (checked against its sha256)
-  pb projects [--all]               list registered projects (--all: archived ones too)
+  pb projects [--all]               list registered projects, marking a folder that is missing here (--all: archived ones too)
   pb archive                        archive this project: hidden and read-only until restored
   pb unarchive                      restore it (deleting a project is only possible on the board page)
   pb register <slug> --name <name> [--path <dir>] [--lanes "PC1,PC2"] [--max-subagents N] [--description <text>]
-  pb settings                       show this project's settings (maxSubagents, lanes, banner, busy)
-  pb set [--max-subagents N] [--banner <text>] [--lanes "a,b"] [--name <n>] [--path <dir>] [--conventions <text>] [--procedures a,b]
+  pb project move <slug> <folder>   the project's folder on this machine is now this one (pb projects marks missing ones)
+  pb settings                       show this project's settings (maxSubagents, workerBudget, lanes, banner, busy)
+  pb set [--max-subagents N] [--worker-calls N] [--worker-context 200k] [--banner <text>] [--lanes "a,b"] [--name <n>] [--path <dir>] [--conventions <text>] [--procedures a,b]
          [--webhook <url>]... [--rm-webhook <url>] [--no-webhook]
                                     webhooks: the server POSTs {project, type, action, id, at} to each URL when anything on
                                     the project changes (http/https only; fire-and-forget, never slows a write).
@@ -345,6 +346,11 @@ paths the board stores (pb add --file) are relative to the marker's folder.
   pb unlock <name> [--force]        let go (--force: take it off a session that is gone)
   pb locks [--log [N]] [--json]     who holds which lock now; --log: the last N (50) locks, releases and expiries, with how long
                                     each was held and waited for
+  pb usage [--days N] [--project <slug>] [--tasks] [--json] [--no-post]   what Claude Code's work on this PC cost at API list
+                                    prices, by project: lead sessions against sub-agents, how big the workers were, compactions,
+                                    context paid for twice; --tasks: the dearest tasks. It reads the transcripts in
+                                    ~/.claude/projects (only changed ones after the first run) and posts the last 30 days to
+                                    the board's Usage tab. From then on a session start refreshes it, at most every 6 hours
   pb agents                         maxSubagents, the slots taken and how many tasks are being worked on now
   pb slot [take [<label>] [--ttl 2h] | release [<id>]]   sub-agent slots: take is refused at maxSubagents, release frees
                                     this session's slots (or one id); they run out like a busy lane. Without a verb: list them
@@ -849,6 +855,46 @@ async function use(url, o) {
 	}
 }
 
+// True when this project's folder for this machine is not here. One only registered on another PC is not missing.
+function folderMissing(project, me) {
+	const own = me && project.paths && project.paths[me.id] && project.paths[me.id].path;
+	const folder = own || (Object.keys(project.paths || {}).length ? '' : project.path);
+	return !!folder && !fs.existsSync(folder);
+}
+
+// The projects whose folder is gone and that this folder looks like the new home of: the same name, give or take an
+// ending ("game" -> "game-master"), or a marker file that names the project.
+function movedHere(list, me) {
+	const name = path.basename(marker ? path.dirname(marker.file) : process.cwd()).toLowerCase();
+	return list.filter((p) => !p.archived && folderMissing(p, me)).filter((p) => (marker && marker.project ? marker.project === p.slug
+		: [p.slug, path.basename(projectFolder(p, me && me.id))].some((n) => n && (name === n.toLowerCase() || name.startsWith(`${n.toLowerCase()}-`)))));
+}
+
+async function moveProject(slug, folder) {
+	const to = folder && path.resolve(folder);
+	if (!slug || !to) {
+		die('pb project move <slug> <folder>');
+	}
+	if (!fs.existsSync(to) || !fs.statSync(to).isDirectory()) {
+		die(`${to} is not a folder on this machine`);
+	}
+	const p = await setFolder(slug, to, {});
+	console.log(`${slug}: its folder on this machine is now ${to}${p.path !== to ? ` (other machines keep ${p.path})` : ''}`);
+}
+
+// This machine's folder goes under its own id. The one `path` follows only when it was empty or this machine's, so
+// one PC fixing its folder does not move another's (or an older pb's).
+async function setFolder(slug, folder, body) {
+	const me = machineInfo(true);
+	const was = await api('GET', `/api/projects/${enc(slug)}`);
+	body.paths = { [me.id]: { name: me.name, path: folder } };
+	const own = was.paths && was.paths[me.id] && was.paths[me.id].path;
+	if (!was.path || was.path === own) {
+		body.path = folder;
+	}
+	return api('PATCH', `/api/projects/${enc(slug)}`, body);
+}
+
 async function where(o) {
 	const logged = credentials();
 	console.log(`pb       ${VERSION} (${SELF}${IS_SOURCE ? ', the server\'s own copy' : ''})`);
@@ -870,6 +916,11 @@ async function where(o) {
 	const found = SERVER ? (await findProject(o)) || '(none)' : '(none)';
 	console.log(`project  ${found}${named ? ` (from ${named})` : matchedRoot ? ` (the registered folder ${matchedRoot} holds this one)` : ''}`);
 	const me = machineInfo(false);
+	if (SERVER && !matchedRoot && !named) {
+		for (const p of movedHere(await api('GET', '/api/projects').catch(() => []), me)) {
+			console.log(`moved?   this looks like the new home of ${p.slug}, whose registered folder is gone (${projectFolder(p, me && me.id)}): pb project move ${p.slug} "${process.cwd()}"`);
+		}
+	}
 	console.log(`machine  ${me ? `${me.id} (${me.name}): the board keeps this PC's folder for a project under that id` : 'no id yet: made when pb register or pb set --path first saves this PC\'s folder'}`);
 	const root = projectRoot();
 	console.log(`root     ${root || '(none: no marker file here, and no registered folder holds this one)'}${root ? ' (paths on the board are relative to this)' : ''}`);
@@ -3187,6 +3238,55 @@ function handoverDone(text, tasks) {
 	return ids.length && ids.every(done) ? ids : null;
 }
 
+// What one sub-agent may use, in a line ('' on a server from before 1.29).
+const tokensText = (n) => Number(n || 0).toLocaleString('en-US');
+const budgetText = (p) => (p.workerBudget ? `${p.workerBudget.calls} calls and ${tokensText(p.workerBudget.context)} tokens of context for each` : '');
+
+const CONVENTIONS_MAX = 1500; // characters of a project's conventions in the brief; the rest is one command away
+const CONVENTIONS_CMD = 'pb onboard --section conventions';
+
+function conventionLines(text) {
+	const all = text.trim();
+	if (all.length <= CONVENTIONS_MAX) {
+		return ['Conventions for this project:', ...all.split('\n').map((l) => `  ${l}`)];
+	}
+	// Cut at the end of a line where there is one, else of a word.
+	const cut = all.slice(0, CONVENTIONS_MAX);
+	const at = cut.lastIndexOf('\n') > CONVENTIONS_MAX / 2 ? cut.lastIndexOf('\n') : cut.lastIndexOf(' ') > 0 ? cut.lastIndexOf(' ') : CONVENTIONS_MAX;
+	return [`Conventions for this project (the first ${at} of ${all.length} characters; read the rest before you change anything: ${CONVENTIONS_CMD}):`,
+		...all.slice(0, at).split('\n').map((l) => `  ${l}`)];
+}
+
+// After a compaction the session has its own summary: it needs where things stand, not the whole brief again.
+async function compactBrief(slug) {
+	const P = `/api/projects/${enc(slug)}`;
+	const get = (p) => request('GET', p).then((r) => (r.ok ? r.data : null), () => null);
+	const [p, rules, inbox, tasks] = await Promise.all([get(P), get('/api/rules'), get(`${P}/inbox`), get(`${P}/tasks`)]);
+	if (!p) {
+		return null;
+	}
+	const out = [`Project Boards: ${slug} at ${BASE}, after a compaction (pb start prints the whole brief)`];
+	if (p.archived) {
+		out.push('ARCHIVED: this board is read-only.');
+	}
+	const busy = Object.entries(p.busy || {}).map(([l, b]) => `${l} (${oneLine(b.text, 60)})`);
+	out.push(`Settings: sub-agents up to ${p.maxSubagents}${p.maxSubagents === 0 ? ' (work alone)' : budgetText(p) ? `, ${budgetText(p)}` : ''}; lanes ${(p.lanes || []).map((l) => l.name).join(', ') || 'none'}; busy ${busy.join(', ') || 'nothing'}${p.banner ? `; banner: ${p.banner}` : ''}`);
+	if (p.handover && !handoverDone(p.handover.text, tasks)) {
+		out.push(`Hand-over (${ago(p.handover.at)}): ${p.handover.text}`);
+	}
+	if (p.conventions) {
+		out.push(`Conventions, one line each (in full: ${CONVENTIONS_CMD}):`, ...p.conventions.split('\n').filter((l) => l.trim()).map((l) => `  ${oneLine(l.trim(), 110)}`));
+	}
+	if (rules && rules.rules.length) {
+		out.push(`Global rules still hold (in full: pb rules): ${rules.rules.map((x, i) => `${i + 1}. ${oneLine(x.text.split(/[:.]\s/)[0], 60)}`).join('; ')}`);
+	}
+	out.push(inbox && inbox.length ? `Inbox (${inbox.length}): run pb inbox and act on it first` : 'Inbox: nothing new');
+	const active = (tasks || []).filter((t) => t.status === 'active').map((t) => t.id);
+	out.push(`Active tasks: ${active.length ? `${active.slice(0, 20).join(', ')}${active.length > 20 ? ` and ${active.length - 20} more` : ''} (pb task <id>)` : 'none'}`);
+	return out;
+}
+
+// pb start: the whole brief.
 async function startBrief(slug) {
 	const P = `/api/projects/${enc(slug)}`;
 	const get = (p) => request('GET', p).then((r) => (r.ok ? r.data : null), () => null);
@@ -3202,7 +3302,7 @@ async function startBrief(slug) {
 		out.push(`ARCHIVED: this board is read-only. If this folder belongs to another project, pass --project <slug>.`);
 	}
 	const busy = Object.entries(p.busy || {}).map(([l, b]) => `${l} (${b.text}${b.session ? `, held by ${b.session}` : ''}, since ${ago(b.since)}${b.expires ? `, runs out in ${inTime(b.expires)}` : ''})`);
-	out.push(`Settings: sub-agents up to ${p.maxSubagents}${p.maxSubagents === 0 ? ' (work alone)' : ''}; lanes ${(p.lanes || []).map((l) => l.name).join(', ') || 'none'}; busy ${busy.join(', ') || 'nothing'}${p.banner ? `; banner: ${p.banner}` : ''}`);
+	out.push(`Settings: sub-agents up to ${p.maxSubagents}${p.maxSubagents === 0 ? ' (work alone)' : budgetText(p) ? `, ${budgetText(p)}` : ''}; lanes ${(p.lanes || []).map((l) => l.name).join(', ') || 'none'}; busy ${busy.join(', ') || 'nothing'}${p.banner ? `; banner: ${p.banner}` : ''}`);
 	if (lockList && lockList.locks.length) {
 		out.push(`Locks held (every project shares them): ${lockList.locks.map((l) => `${l.name} (${l.what ? `${l.what}, ` : ''}held by ${l.session}, ${inTime(l.expires)} left)`).join('; ')}`);
 	}
@@ -3215,7 +3315,7 @@ async function startBrief(slug) {
 		out.push(gone ? `Hand-over (${ago(p.handover.at)}): left out, since ${gone.length === 1 ? `task ${gone[0]}, the one it is about, is` : `tasks ${gone.join(', ')}, the ones it is about, are`} done (pb handover prints it)`
 			: `Hand-over (${ago(p.handover.at)}, ${p.handover.by}): ${p.handover.text}`);
 	}
-	out.push(p.conventions ? `Conventions for this project:\n${p.conventions.trim().split('\n').map((l) => `  ${l}`).join('\n')}` : 'Conventions: none set (pb set --conventions "...")');
+	out.push(...(p.conventions && p.conventions.trim() ? conventionLines(p.conventions) : ['Conventions: none set (pb set --conventions "...")']));
 	if (rules) {
 		out.push(`Global rules (updated ${rules.updated}): follow them.`);
 		rules.rules.forEach((x, i) => out.push(`  ${i + 1}. ${x.text}`));
@@ -3256,6 +3356,10 @@ async function startBrief(slug) {
 	const needed = (all || []).filter((t) => t.neededBy && t.status !== 'done');
 	if (needed.length) {
 		out.push(`Other projects are waiting on: ${needed.map((t) => `${t.id} (${t.neededBy.map((n) => n.from).join(', ')})`).join('; ')} (pb needed)`);
+	}
+	const over = workersOver(slug, p.workerBudget);
+	if (over) {
+		out.push(over);
 	}
 	const c = p.counts || {};
 	const stale = p.stale || {};
@@ -3306,6 +3410,447 @@ function printTaskText({ head, summary, body, log, logTotal, logHidden }, o) {
 function printHandoff(h) {
 	handoffLines(h).forEach((l) => console.log(l));
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// pb usage: what the work costs, read from Claude Code's own transcripts on this PC. Each API call counts once (by message
+// id), priced at the API's list price for its model. A plan is not billed like this: it is a yardstick for how fast the
+// allowance goes. A sub-agent's transcript is a file under <session>/subagents/.
+
+const USAGE_ROOT = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
+const USAGE_CACHE = path.join(CONFIG_DIR, 'usage-cache.json'); // what each transcript came to, by its size and time
+const USAGE_LAST = path.join(CONFIG_DIR, 'usage-last.json'); // when it last ran, and the last days' workers for pb start
+const USAGE_FORMAT = 1; // raised when a transcript is read differently, so everything is read again
+const USAGE_DAYS = 30; // what the board gets
+const USAGE_EVERY_MS = 6 * 3600000;
+const DAY_MS = 86400000;
+
+// Dollars for a million tokens: input, 5-minute cache write, 1-hour cache write, cache read, output. The first match wins.
+// https://platform.claude.com/docs/en/about-claude/pricing (read 2026-12-31)
+const USAGE_PRICES = [
+	[/(fable|mythos)-5-2/, [8, 10, 16, 0.2, 40]],
+	[/(fable|mythos)-5-1/, [10, 12.5, 20, 0.25, 50]],
+	[/fable|mythos/, [10, 12.5, 20, 1, 50]],
+	[/opus-5-[56]/, [4, 5, 8, 0.2, 20]],
+	[/opus-(5|4-[5-8])/, [5, 6.25, 10, 0.5, 25]],
+	[/opus-4/, [15, 18.75, 30, 1.5, 75]],
+	[/sonnet-5-[56]/, [2, 2.5, 4, 0.1, 10]],
+	[/sonnet-5/, [2, 2.5, 4, 0.2, 10]],
+	[/sonnet/, [3, 3.75, 6, 0.3, 15]],
+	[/haiku-5/, [0.1, 0.125, 0.2, 0.01, 0.5]],
+	[/haiku/, [1, 1.25, 2, 0.1, 5]],
+	[/./, [4, 5, 8, 0.2, 20]], // a model this pb does not know: as Opus 5.6
+];
+
+// The rates for one call: Haiku 5.5 costs five times as much past 100,000 tokens of prompt, and fast mode twice as much.
+function usageRates(model, context, fast) {
+	const [, rates] = USAGE_PRICES.find(([re]) => re.test(model));
+	const times = (/haiku-5/.test(model) && context > 100000 ? 5 : 1) * (fast ? 2 : 1);
+	return times === 1 ? rates : rates.map((r) => r * times);
+}
+
+function tokensOf(text) {
+	const m = /^([\d.,]+)\s*(k|m)?$/i.exec(String(text).trim());
+	if (!m) {
+		die(`"${text}" is not a number of tokens (200000 or 200k)`);
+	}
+	return Math.round(Number(m[1].replace(/,/g, '')) * ({ k: 1000, m: 1000000 }[(m[2] || '').toLowerCase()] || 1));
+}
+
+// Every line of a file as a Buffer, without holding the file: a transcript can be hundreds of megabytes.
+async function eachLine(file, fn) {
+	let rest = [];
+	for await (const chunk of fs.createReadStream(file, { highWaterMark: 4 * 1024 * 1024 })) {
+		let at = 0;
+		for (let nl = chunk.indexOf(10); nl >= 0; nl = chunk.indexOf(10, at)) {
+			const line = chunk.subarray(at, nl);
+			fn(rest.length ? Buffer.concat([...rest, line]) : line);
+			rest = [];
+			at = nl + 1;
+		}
+		if (at < chunk.length) {
+			rest.push(chunk.subarray(at));
+		}
+	}
+	if (rest.length) {
+		fn(Buffer.concat(rest));
+	}
+}
+
+// The task a shell command records work on: pb log 12, pb done 12, pb update 12, pb handover --task 12.
+function usageTask(command) {
+	const m = /(?:^|[\s/;&|"'}])pb["']?\s+(?:--?[\w-]+\s+\S+\s+)*(?:(?:log|done|update)\s+(?:--project\s+\S+\s+)?["']?(\d+)\b|handover\s+(?:\S+\s+)*?--task\s+["']?(\d+)\b)/.exec(command);
+	return m ? m[1] || m[2] : '';
+}
+
+// One transcript. cost by day; marks: [time, task, cost since the mark before], for the cost of a task.
+async function usageFile(file) {
+	const r = { cwd: '', first: 0, peak: 0, calls: 0, compacts: 0, again: 0, start: '', end: '', days: {}, marks: [], tail: 0 };
+	const seen = new Map(); // message id -> [output tokens counted, output rate, day]
+	let context = 0; // of the call before
+	let at = 0; // and when it was
+	let since = 0; // cost since the last mark
+	const add = (day, cost) => {
+		r.days[day] = (r.days[day] || 0) + cost;
+		since += cost;
+	};
+	await eachLine(file, (line) => {
+		if (!r.cwd && line.includes('"cwd":"')) {
+			const m = /"cwd":("(?:[^"\\]|\\.)*")/.exec(line.toString('utf8'));
+			r.cwd = m ? JSON.parse(m[1]) : '';
+		}
+		if (line.includes('"subtype":"compact_boundary"')) {
+			r.compacts++;
+			context = 0;
+			return;
+		}
+		if (!line.includes('"type":"assistant"')) {
+			return;
+		}
+		let d;
+		try {
+			d = JSON.parse(line.toString('utf8'));
+		} catch {
+			return; // cut off in the middle of a write
+		}
+		const m = d.message;
+		if (d.type !== 'assistant' || !m || !d.timestamp) {
+			return;
+		}
+		const day = d.timestamp.slice(0, 10);
+		const u = m.usage;
+		if (u && m.id && m.model !== '<synthetic>') {
+			const out = u.output_tokens || 0;
+			const had = seen.get(m.id);
+			if (had) {
+				// One message is several lines, and the later ones can know of more output.
+				if (out > had[0]) {
+					add(had[2], (out - had[0]) * had[1] / 1e6);
+					had[0] = out;
+				}
+			} else {
+				const read = u.cache_read_input_tokens || 0;
+				const write = u.cache_creation_input_tokens || 0;
+				const hour = Math.min(write, (u.cache_creation && u.cache_creation.ephemeral_1h_input_tokens) || 0);
+				const total = (u.input_tokens || 0) + read + write;
+				const p = usageRates(m.model || '', total, u.speed === 'fast');
+				add(day, ((u.input_tokens || 0) * p[0] + (write - hour) * p[1] + hour * p[2] + read * p[3] + out * p[4]) / 1e6);
+				seen.set(m.id, [out, p[4], day]);
+				const t = Date.parse(d.timestamp);
+				// Written again because the cache ran out in between: more than the context grew by.
+				if (context && t - at > (hour ? 3600000 : 300000)) {
+					r.again += Math.max(0, write - Math.max(0, total - context));
+				}
+				context = total;
+				at = t;
+				r.first = r.first || total;
+				r.peak = Math.max(r.peak, total);
+				r.calls++;
+				r.start = r.start || d.timestamp;
+				r.end = d.timestamp;
+			}
+		}
+		for (const b of Array.isArray(m.content) ? m.content : []) {
+			const task = b && b.type === 'tool_use' && b.input && typeof b.input.command === 'string' ? usageTask(b.input.command) : '';
+			if (task) {
+				r.marks.push([d.timestamp, task, since]);
+				since = 0;
+			}
+		}
+	});
+	r.tail = since;
+	return r;
+}
+
+// The transcripts changed since `from`, each as {file (from the root), sub, session, ...usageFile}. Unchanged ones come from
+// the cache; the rest are read by a few processes at once, never on every core.
+async function usageScan(from, quiet) {
+	const list = [];
+	const walk = (dir, depth) => {
+		for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+			const p = path.join(dir, e.name);
+			if (e.isDirectory() && depth < 6) {
+				walk(p, depth + 1);
+			} else if (e.isFile() && e.name.endsWith('.jsonl')) {
+				const s = fs.statSync(p, { throwIfNoEntry: false });
+				if (s && s.mtimeMs >= from) {
+					list.push({ file: path.relative(USAGE_ROOT, p).split(path.sep).join('/'), size: s.size, time: Math.round(s.mtimeMs) });
+				}
+			}
+		}
+	};
+	if (!fs.existsSync(USAGE_ROOT)) {
+		die(`no Claude Code transcripts on this PC (${USAGE_ROOT})`);
+	}
+	walk(USAGE_ROOT, 0);
+	let cache = {};
+	try {
+		const c = JSON.parse(fs.readFileSync(USAGE_CACHE, 'utf8'));
+		cache = c.format === USAGE_FORMAT ? c.files : {};
+	} catch {
+		// the first run
+	}
+	const todo = list.filter((f) => !cache[f.file] || cache[f.file].size !== f.size || cache[f.file].time !== f.time).sort((a, b) => b.size - a.size);
+	const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+	const n = Math.min(todo.length, quiet ? 1 : Math.max(1, Math.min(8, Math.floor(cores / 2))));
+	if (todo.length && !quiet) {
+		console.error(`reading ${todo.length} transcripts (${humanSize(todo.reduce((a, f) => a + f.size, 0))})...`);
+	}
+	// Each process asks for the next file when it is done with one, so a huge one does not hold up the others.
+	await Promise.all(Array.from({ length: n }, () => new Promise((done, fail) => {
+		const child = spawn(process.execPath, [SELF, 'usage', '--read-files'], { stdio: ['pipe', 'pipe', 'inherit'] });
+		let now = null;
+		const next = () => {
+			now = todo.shift();
+			if (now) {
+				child.stdin.write(`${JSON.stringify(path.join(USAGE_ROOT, now.file))}\n`);
+			} else {
+				child.stdin.end();
+			}
+		};
+		child.stdin.on('error', () => {});
+		child.on('error', fail);
+		child.on('close', (code) => (code || now ? fail(new Error(`reading ${now ? now.file : 'transcripts'} failed`)) : done()));
+		readline.createInterface({ input: child.stdout }).on('line', (l) => {
+			const r = JSON.parse(l);
+			if (r) {
+				cache[now.file] = { size: now.size, time: now.time, ...r };
+			}
+			next();
+		});
+		next();
+	})));
+	const files = {};
+	for (const f of list) {
+		if (cache[f.file]) {
+			files[f.file] = cache[f.file];
+		}
+	}
+	// What a shorter run leaves out stays in the cache for the next long one, while its transcript is still there.
+	const keep = Object.fromEntries(Object.entries(cache).filter(([f]) => files[f] || fs.existsSync(path.join(USAGE_ROOT, f))));
+	writeAside(USAGE_CACHE, JSON.stringify({ format: USAGE_FORMAT, files: keep }));
+	return Object.entries(files).map(([file, r]) => {
+		const parts = file.split('/');
+		const sub = parts.includes('subagents') || /^agent-/.test(parts[parts.length - 1]);
+		return { file, sub, folder: parts[0], session: sub && parts.length > 2 ? parts[1] : parts[parts.length - 1].replace(/\.jsonl$/, ''), ...r };
+	});
+}
+
+// Whole or not at all: two runs can end together.
+function writeAside(file, text) {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	const tmp = `${file}.${process.pid}`;
+	fs.writeFileSync(tmp, text, { mode: 0o600 });
+	fs.renameSync(tmp, file);
+}
+
+async function usageReader() {
+	for await (const l of readline.createInterface({ input: process.stdin })) {
+		console.log(JSON.stringify(await usageFile(JSON.parse(l)).catch(() => null)));
+	}
+}
+
+const median = (list) => {
+	const s = list.filter(Boolean).sort((a, b) => a - b);
+	return s.length ? s[Math.floor(s.length / 2)] : 0;
+};
+
+// The project each transcript belongs to: the registered folder its session ran in. '' and a label for any other.
+function usageProjects(rows, projects) {
+	const me = machineInfo(false);
+	const known = new Map();
+	const slugs = new Set(projects.map((p) => p.slug));
+	// A marker file in the folder or above it names the project, as it does for pb itself.
+	const byMarker = (cwd) => {
+		for (let dir = cwd; ; dir = path.dirname(dir)) {
+			try {
+				const m = JSON.parse(fs.readFileSync(path.join(dir, MARKER_FILE), 'utf8'));
+				return (!m.server || cleanUrl(m.server) === SERVER) && slugs.has(m.project) ? m.project : '';
+			} catch {
+				// none here
+			}
+			if (dir === path.dirname(dir)) {
+				return '';
+			}
+		}
+	};
+	const byCwd = (cwd) => {
+		if (!known.has(cwd)) {
+			let real = cwd;
+			try {
+				real = fs.realpathSync(cwd);
+			} catch {
+				// the folder is gone since
+			}
+			// A folder that is gone still matches by its name.
+			const resolve = (f) => {
+				try {
+					return fs.realpathSync(f);
+				} catch {
+					return f;
+				}
+			};
+			// Its folder here, else the one it was first registered with (before it moved), else a folder of the project's name.
+			const best = matchProject(projects, real, me && me.id, resolve) || matchProject(projects, real, '', resolve);
+			known.set(cwd, byMarker(real) || (best && best.slug) || (slugs.has(path.basename(real)) ? path.basename(real) : ''));
+		}
+		return known.get(cwd);
+	};
+	const leads = new Map(rows.filter((r) => !r.sub).map((r) => [r.session, r]));
+	for (const r of rows) {
+		// A worker may run in a worktree elsewhere: it belongs to the project of the session that started it.
+		const lead = r.sub && leads.get(r.session);
+		r.project = (lead && lead.cwd && byCwd(lead.cwd)) || (r.cwd && byCwd(r.cwd)) || '';
+		r.label = r.project || path.basename((lead && lead.cwd) || r.cwd || r.folder) || r.folder;
+	}
+}
+
+// The last `days` days as {from, to, projects, daily, tasks}. A session counts by the days it cost something in; its
+// size (calls, context, compactions) is the whole session's.
+function usageReport(all, days, now = Date.now()) {
+	const from = new Date(now - (days - 1) * DAY_MS).toISOString().slice(0, 10);
+	const rows = [];
+	const daily = {};
+	for (const r of all) {
+		let cost = 0;
+		for (const [day, c] of Object.entries(r.days)) {
+			if (day >= from) {
+				cost += c;
+				const d = daily[day] = daily[day] || {};
+				const p = d[r.label] = d[r.label] || [0, 0];
+				p[r.sub ? 1 : 0] += c;
+			}
+		}
+		if (cost) {
+			rows.push({ ...r, cost });
+		}
+	}
+	const groups = new Map();
+	for (const r of rows) {
+		groups.set(r.label, [...(groups.get(r.label) || []), r]);
+	}
+	const sum = (list, f) => list.reduce((a, r) => a + f(r), 0);
+	const projects = [...groups].map(([label, list]) => {
+		const main = list.filter((r) => !r.sub);
+		const subs = list.filter((r) => r.sub);
+		return { label, project: list[0].project, main: sum(main, (r) => r.cost), sub: sum(subs, (r) => r.cost), sessions: main.length, workers: subs.length,
+			startup: median(main.map((r) => r.first)), workerCalls: median(subs.map((r) => r.calls)), workerCallsMax: Math.max(0, ...subs.map((r) => r.calls)),
+			workerContext: median(subs.map((r) => r.peak)), workerContextMax: Math.max(0, ...subs.map((r) => r.peak)), compactions: sum(main, (r) => r.compacts), again: sum(list, (r) => r.again) };
+	}).sort((a, b) => b.main + b.sub - a.main - a.sub);
+	// A session's cost up to a pb log or pb done belongs to the task that names, and what follows the last one to that task
+	// too. A worker's goes to the first task its lead names after it ended.
+	const tasks = new Map();
+	const book = (r, task, cost) => {
+		const k = `${r.project} ${task}`;
+		const t = tasks.get(k) || { project: r.project, task, cost: 0, sessions: new Set() };
+		t.cost += cost;
+		t.sessions.add(r.session);
+		tasks.set(k, t);
+	};
+	const leads = new Map(rows.filter((r) => !r.sub && r.project && r.marks.length).map((r) => [r.session, r]));
+	for (const r of leads.values()) {
+		// A session older than the period counts for the share that falls in it.
+		const part = r.cost / Object.values(r.days).reduce((a, b) => a + b, 0);
+		r.marks.forEach(([, task, c]) => book(r, task, c * part));
+		book(r, r.marks[r.marks.length - 1][1], r.tail * part);
+	}
+	for (const r of rows) {
+		const lead = r.sub && leads.get(r.session);
+		if (lead) {
+			const mark = lead.marks.find(([t]) => t >= r.end) || lead.marks[lead.marks.length - 1];
+			book({ project: lead.project, session: r.session }, mark[1], r.cost);
+		}
+	}
+	return { from, to: new Date(now).toISOString().slice(0, 10), days, projects, daily,
+		tasks: [...tasks.values()].map((t) => ({ ...t, sessions: t.sessions.size })).sort((a, b) => b.cost - a.cost) };
+}
+
+const dollars = (n) => `$${n >= 100 ? tokensText(Math.round(n)) : n.toFixed(2)}`;
+const shortTokens = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+
+function printUsage(rep, o, only) {
+	const projects = rep.projects.filter((p) => !only || p.project === only);
+	const total = projects.reduce((a, p) => a + p.main + p.sub, 0);
+	const subs = projects.reduce((a, p) => a + p.sub, 0);
+	console.log(`${rep.from} to ${rep.to} on this PC: ${dollars(total)} at API list prices (not a bill), sub-agents ${total ? Math.round(100 * subs / total) : 0}%`);
+	if (o.tasks) {
+		const tasks = rep.tasks.filter((t) => !only || t.project === only);
+		tasks.slice(0, 25).forEach((t) => console.log(`${dollars(t.cost).padStart(9)}  ${pad(`${t.project}/${t.task}`, 28)} ${t.sessions} session${t.sessions === 1 ? '' : 's'}`));
+		console.log(tasks.length ? `(${tasks.length} tasks${tasks.length > 25 ? ', the 25 dearest shown' : ''}; a session is tied to the task its pb log, done and update calls name)` : 'no session named a task');
+		return;
+	}
+	console.log(`${pad('project', 22)} ${'cost'.padStart(8)} ${'lead'.padStart(8)} ${'workers'.padStart(8)} sessions startup | workers: ${'n'.padStart(4)}  median (largest) calls  median (largest) context | compacted  paid twice`);
+	for (const p of projects.slice(0, o.all ? undefined : 20)) {
+		console.log(`${pad(p.label.slice(0, 22), 22)} ${dollars(p.main + p.sub).padStart(8)} ${dollars(p.main).padStart(8)} ${dollars(p.sub).padStart(8)} ${String(p.sessions).padStart(8)} ${shortTokens(p.startup).padStart(7)} | ${String(p.workers).padStart(13)}  ${`${p.workerCalls} (${p.workerCallsMax})`.padStart(22)}  ${`${shortTokens(p.workerContext)} (${shortTokens(p.workerContextMax)})`.padStart(24)} | ${String(p.compactions).padStart(9)}  ${shortTokens(p.again).padStart(10)}`);
+	}
+	if (!o.all && projects.length > 20) {
+		console.log(`(${projects.length - 20} smaller ones not listed: --all)`);
+	}
+	console.log('paid twice: tokens written to the cache again after a wait longer than it lasts (5 minutes for a worker, an hour for a lead session)');
+}
+
+async function usageCommand(o) {
+	if (o['read-files']) {
+		await usageReader();
+		return;
+	}
+	if (o.quiet) {
+		os.setPriority(19);
+	}
+	const days = o.days === undefined ? USAGE_DAYS : Number(o.days);
+	if (!Number.isInteger(days) || days < 1 || days > 365) {
+		die('--days: a number of days, 1 to 365');
+	}
+	const only = typeof o.project === 'string' ? o.project : '';
+	const all = await usageScan(Date.now() - Math.max(days, USAGE_DAYS) * DAY_MS, !!o.quiet);
+	usageProjects(all, SERVER ? await api('GET', '/api/projects') : []);
+	const day = Date.now() - DAY_MS;
+	writeAside(USAGE_LAST, JSON.stringify({ at: new Date().toISOString(), workers: all.filter((r) => r.sub && r.project && Date.parse(r.end) > day).map((r) => ({ project: r.project, end: r.end, calls: r.calls, context: r.peak })) }));
+	if (!o['no-post'] && SERVER) {
+		const me = machineInfo(true);
+		const rep = usageReport(all, USAGE_DAYS);
+		await api('POST', '/api/usage', { machine: me.id, name: me.name, ...rep, tasks: rep.tasks.slice(0, 500) });
+	}
+	if (o.quiet) {
+		return;
+	}
+	const rep = usageReport(all, days);
+	if (o.json) {
+		console.log(JSON.stringify(only ? { ...rep, projects: rep.projects.filter((p) => p.project === only), tasks: rep.tasks.filter((t) => t.project === only), daily: Object.fromEntries(Object.entries(rep.daily).map(([d, v]) => [d, v[only] ? { [only]: v[only] } : {}])) } : rep, null, 2));
+		return;
+	}
+	printUsage(rep, o, only);
+}
+
+function usageLast() {
+	try {
+		return JSON.parse(fs.readFileSync(USAGE_LAST, 'utf8'));
+	} catch {
+		return null; // pb usage has never run here
+	}
+}
+
+// The brief's line about workers of the last day that went past the project's budget; '' when there were none.
+function workersOver(slug, budget) {
+	const last = budget && usageLast();
+	const day = Date.now() - DAY_MS;
+	const over = ((last && last.workers) || []).filter((w) => w.project === slug && Date.parse(w.end) > day && (w.calls > budget.calls || w.context > budget.context));
+	return over.length ? `Over the worker budget in the last day: ${over.length} sub-agent${over.length === 1 ? '' : 's'} (up to ${Math.max(...over.map((w) => w.calls))} calls and ${tokensText(Math.max(...over.map((w) => w.context)))} tokens of context). Split packages before they start (pb usage)` : '';
+}
+
+// At a session's start, in the background and at the lowest priority: only where pb usage has been run once by hand.
+function usageRefresh() {
+	const last = usageLast();
+	if (!last || Date.now() - Date.parse(last.at) < USAGE_EVERY_MS) {
+		return;
+	}
+	try {
+		writeAside(USAGE_LAST, JSON.stringify({ ...last, at: new Date().toISOString() })); // the next session does not start another
+		spawn(process.execPath, [SELF, 'usage', '--quiet'], { detached: true, stdio: 'ignore', cwd: os.homedir() }).unref();
+	} catch {
+		// next time
+	}
+}
+
 
 // ---------------------------------------------------------------------------------------------------------------
 // pb hook: run by Claude Code hooks, so a session hears about the user's answers while it works, not only when it next
@@ -3378,12 +3923,34 @@ async function hookProject(st) {
 	return st.slug;
 }
 
+// A sub-agent cannot talk to the user, and several could each act on the same answer: only the lead session hears from
+// the board. Claude Code names the agent in the input of a hook that runs inside one.
+const inSubagent = (input) => !!input.agent_id || /[\\/]subagents[\\/]/.test(String(input.transcript_path || ''));
+
+const COMPACTIONS_WARN = 3;
+
+// How often this session has compacted, from its transcript (0 when it cannot be read).
+async function compactionsIn(file) {
+	let n = 0;
+	try {
+		await eachLine(file, (line) => {
+			n += line.includes('"subtype":"compact_boundary"') ? 1 : 0;
+		});
+	} catch {
+		// no transcript
+	}
+	return n;
+}
+
 async function hook() {
 	let input = {};
 	try {
 		input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
 	} catch {
 		// run by hand: no input
+	}
+	if (inSubagent(input)) {
+		return;
 	}
 	const event = input.hook_event_name || 'PostToolUse';
 	const session = String(input.session_id || 'manual').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80) || 'manual';
@@ -3398,12 +3965,17 @@ async function hook() {
 			saveHookState(session, st);
 			return;
 		}
-		const lines = await startBrief(slug);
+		const lines = (input.source === 'compact' && await compactBrief(slug)) || await startBrief(slug);
+		const compactions = await compactionsIn(String(input.transcript_path || ''));
+		if (compactions >= COMPACTIONS_WARN) {
+			lines.push(`This session has compacted ${compactions} times: finish the task in hand, write the hand-over (pb handover), and tell the user it is a good point to /clear.`);
+		}
 		for (const h of (await hookGet(`/api/projects/${enc(slug)}/inbox`)) || []) {
 			st.told[h.id] = h.userUpdatedAt;
 		}
 		saveHookState(session, st);
 		console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: `${lines.join('\n')}\n\nAct on the inbox before carrying on; obey the sub-agent limit and the rules above.` }, suppressOutput: true }));
+		usageRefresh();
 		return;
 	}
 	const stopping = event === 'Stop' || event === 'SubagentStop';
@@ -3504,7 +4076,7 @@ async function hookWatch() {
 		// run by hand: no input
 	}
 	const session = String(input.session_id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80);
-	if (!session || !BASE) {
+	if (!session || !BASE || inSubagent(input)) {
 		return;
 	}
 	const pidFile = hookFile(session).replace(/\.json$/, '.watch');
@@ -3641,6 +4213,11 @@ function hookInstall(o, remove) {
 // file carried to another machine (sync, git) then still works, as pb is on every machine's PATH (Windows has pb.cmd
 // beside it; Git Bash runs the #! script). An old absolute-path entry is matched by isPbHook, so it is replaced rather
 // than kept beside the new one.
+//
+// After a tool call only for the tools real work goes through, so no process starts after every Read and Grep. It is still
+// needed beside the watcher, which wakes a session that is idle but cannot reach one in the middle of its work.
+const HOOK_TOOLS = 'Bash|Edit|Write';
+
 function setPbHooks(settings, remove) {
 	settings.hooks = settings.hooks || {};
 	const command = 'pb hook';
@@ -3649,7 +4226,7 @@ function setPbHooks(settings, remove) {
 			.map((g) => ({ ...g, hooks: (g.hooks || []).filter((x) => !isPbHook(x.command)) }))
 			.filter((g) => g.hooks.length);
 		if (!remove) {
-			groups.push({ ...(ev === 'PostToolUse' ? { matcher: '*' } : {}), hooks: [{ type: 'command', command, timeout: ev === 'SessionStart' ? 20 : 10 }] });
+			groups.push({ ...(ev === 'PostToolUse' ? { matcher: HOOK_TOOLS } : {}), hooks: [{ type: 'command', command, timeout: ev === 'SessionStart' ? 20 : 10 }] });
 			// The idle watcher: in the background (asyncRewake), from the start of a session and from each time it stops.
 			if (ev !== 'PostToolUse') {
 				groups.push({ hooks: [{ type: 'command', command: 'pb hook watch', asyncRewake: true, timeout: 86400 }] });
@@ -3724,7 +4301,8 @@ function repairHooks({ force = false } = {}) {
 		const hasPb = all.some((x) => isPbHook(x.command));
 		const needsStart = hasPb && !((settings.hooks || {}).SessionStart || []).some((g) => (g.hooks || []).some((x) => isPbHook(x.command) && !isPbWatch(x.command)));
 		const needsWatch = hasPb && !['SessionStart', 'Stop'].every((ev) => ((settings.hooks || {})[ev] || []).some((g) => (g.hooks || []).some((x) => isPbWatch(x.command) && x.asyncRewake)));
-		if (!pinned.length && !rituals.length && !needsStart && !needsWatch) {
+		const needsNarrow = ((settings.hooks || {}).PostToolUse || []).some((g) => (!g.matcher || g.matcher === '*') && (g.hooks || []).some((x) => isPbHook(x.command)));
+		if (!pinned.length && !rituals.length && !needsStart && !needsWatch && !needsNarrow) {
 			continue;
 		}
 		const was = JSON.stringify(settings);
@@ -3742,6 +4320,7 @@ function repairHooks({ force = false } = {}) {
 			...(rituals.length ? [`took out the old start-of-session script ${ritualText} (pb hook's SessionStart brief does the same, so the brief came twice)`] : []),
 			...(needsStart && !pinned.length && !rituals.length ? ['added the SessionStart brief (pb start)'] : []),
 			...(needsWatch ? ['added the idle watcher (pb hook watch), which wakes a session idle at its prompt when the user answers'] : []),
+			...(needsNarrow ? [`the hook after a tool call now runs only for ${HOOK_TOOLS}`] : []),
 		];
 		const backup = `${file}.before-pb-${VERSION}`;
 		try {
@@ -3758,6 +4337,7 @@ function repairHooks({ force = false } = {}) {
 				...(rituals.length ? [`the old start-of-session script ${ritualText} should come out (the brief comes twice)`] : []),
 				...(needsStart && !pinned.length && !rituals.length ? ['it has no SessionStart brief'] : []),
 				...(needsWatch ? ['it has no idle watcher (pb hook watch)'] : []),
+				...(needsNarrow ? [`its hook after a tool call runs for every tool, where ${HOOK_TOOLS} is enough`] : []),
 			];
 			failed.push(`${file} (${e.code || e.message}): ${needed.join('; ')}`);
 			continue;
@@ -4891,8 +5471,15 @@ async function main() {
 			return;
 		case 'projects':
 			for (const p of (await api('GET', '/api/projects')).filter((x) => o.all || !x.archived)) {
-				console.log(`${p.archived ? '[archived] ' : ''}${pad(p.slug, 22)} ${pad(p.name, 28)} subagents<=${p.maxSubagents}  todo ${p.counts.todo} active ${p.counts.active} done ${p.counts.done}  waiting ${p.counts.waiting}  inbox ${p.counts.inbox}  ${p.path}`);
+				const gone = folderMissing(p, machineInfo(false));
+				console.log(`${p.archived ? '[archived] ' : ''}${pad(p.slug, 22)} ${pad(p.name, 28)} subagents<=${p.maxSubagents}  todo ${p.counts.todo} active ${p.counts.active} done ${p.counts.done}  waiting ${p.counts.waiting}  inbox ${p.counts.inbox}  ${projectFolder(p, (machineInfo(false) || {}).id)}${gone ? `  [folder missing here: pb project move ${p.slug} <folder>]` : ''}`);
 			}
+			return;
+		case 'project':
+			if (o._[0] !== 'move') {
+				die('pb project move <slug> <folder>');
+			}
+			await moveProject(o._[1], o._[2]);
 			return;
 		case 'archive':
 		case 'unarchive': {
@@ -4924,27 +5511,24 @@ async function main() {
 			}
 			return;
 		}
-		case 'settings':
-			console.log(JSON.stringify(await api('GET', `/api/projects/${enc(await resolveProject(o))}`), null, 2));
+		case 'settings': {
+			const p = await api('GET', `/api/projects/${enc(await resolveProject(o))}`);
+			console.log(JSON.stringify(p, null, 2));
+			// Beside the JSON, not in it: stdout stays one document for whatever reads it.
+			console.error(`sub-agents: up to ${p.maxSubagents} at once${budgetText(p) ? `, ${budgetText(p)}` : ''}`);
 			return;
+		}
 		case 'set': {
 			const body = {};
 			if (o['max-subagents'] !== undefined) {
 				body.maxSubagents = Number(o['max-subagents']);
 			}
+			if (o['worker-calls'] !== undefined || o['worker-context'] !== undefined) {
+				body.workerBudget = { ...(o['worker-calls'] !== undefined ? { calls: Number(o['worker-calls']) } : {}), ...(o['worker-context'] !== undefined ? { context: tokensOf(o['worker-context']) } : {}) };
+			}
 			for (const k of ['banner', 'name', 'description', 'conventions']) {
 				if (o[k] !== undefined) {
 					body[k] = o[k] === true ? '' : o[k];
-				}
-			}
-			if (o.path) {
-				// This machine's folder goes under its own id. The one `path` follows only when it was empty or this
-				// machine's, so one PC fixing its folder does not move another's (or an older pb's).
-				const me = machineInfo(true);
-				const was = await api('GET', `/api/projects/${enc(await resolveProject(o))}`);
-				body.paths = { [me.id]: { name: me.name, path: path.resolve(o.path) } };
-				if (!was.path || was.path === (was.paths && was.paths[me.id] && was.paths[me.id].path)) {
-					body.path = path.resolve(o.path);
 				}
 			}
 			if (o.procedures !== undefined) {
@@ -4961,9 +5545,12 @@ async function main() {
 				const drop = new Set(strings(o['rm-webhook']));
 				body.webhooks = o['no-webhook'] ? [] : [...have.filter((u) => !drop.has(u)), ...strings(o.webhook)];
 			}
-			console.log(JSON.stringify(await api('PATCH', `/api/projects/${enc(slug)}`, body), null, 2));
+			console.log(JSON.stringify(o.path ? await setFolder(slug, path.resolve(o.path), body) : await api('PATCH', `/api/projects/${enc(slug)}`, body), null, 2));
 			return;
 		}
+		case 'usage':
+			await usageCommand(o);
+			return;
 		case 'busy': {
 			const [lane, ...text] = o._;
 			if (!lane) {

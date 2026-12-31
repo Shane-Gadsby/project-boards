@@ -72,7 +72,7 @@ token, then send `Authorization: Bearer <token>`.
 | GET | `/api/projects` | | every project's settings plus `counts {todo, active, done, inbox, waiting}`, sorted by name |
 | POST | `/api/projects` | `{slug, name, path?, description?, lanes?, maxSubagents?}` | 201 the project; 409 if the slug exists. Slug: `^[a-z0-9][a-z0-9-]{0,62}$`. `maxSubagents` defaults to 0. |
 | GET | `{p}` | | the project with counts |
-| PATCH | `{p}` | any of `name`, `path`, `paths` (merged per machine id: `{"<id>": {name, path}}`, `null` removes), `description`, `banner`, `maxSubagents` (clamped 0-10), `lanes` (array of names or `{id, name}`; ids are slugified), `busy` (`{"<lane>|all": "text"}`; `""` clears that lane) | the project |
+| PATCH | `{p}` | any of `name`, `path`, `paths` (merged per machine id: `{"<id>": {name, path}}`, `null` removes), `description`, `banner`, `maxSubagents` (clamped 0-10), `workerBudget` (`{calls, context}`, either one: what one sub-agent may use), `lanes` (array of names or `{id, name}`; ids are slugified), `busy` (`{"<lane>|all": "text"}`; `""` clears that lane) | the project |
 
 | POST | `{p}/archive`, `{p}/unarchive` | | The project, hidden and read-only until restored: writes answer 409. Sessions in `/wait` are woken. |
 | DELETE | `{p}` | `{confirm: "<slug>"}` | Permanently removes the project, its media and share links. A signed-in browser only. |
@@ -307,12 +307,24 @@ Premade assets, global like research. Off (`state: "off"`, writes 503) until the
 | PATCH | `/api/resources/{id}` | any field above, and `preview` (the path of one of its images) | the resource |
 | PUT | `/api/resources/{id}/files` | raw bytes; `?path=&size=<whole file>&offset=<this chunk's start>&sha256=&replace=1` | One file in chunks of up to 64 MB, 4 GB in all. `{done: false, have}` until the last chunk, then 201 `{done: true, file, shared}` (`shared`: identical content was there, and is stored once). With `link=1`, no body and a `sha256`: use the server's own copy of that content, or 409 `{have}` when it has none. 409 with `{have}`: carry on from that byte. 409 without: the path is taken by other contents (`replace=1`). 422: the hash does not match |
 | GET | `/api/resources/{id}/file/{path}` | `?dl=1` | the file, with Range; sandboxed, so a stored page cannot act as the board |
+| GET | `/api/resources/{id}/listen/{path}` | | a sound to play: a WAV or FLAC over 1 MB as a small OGG, made on first use (ffmpeg on the server), anything else as it is |
 | GET | `/api/resources/{id}/zip` | `?path=<file or folder>` (may repeat) | everything, or what is under those paths, in one zip of any size (Zip64 where it is needed) |
 | POST | `/api/resources/{id}/zip` | `{paths: [...]}` | 201 `{url, files, bytes}`: where to GET a zip of just those, for an hour. For choices too long for an address |
 | DELETE | `/api/resources/{id}`, `/api/resources/{id}/files?path=` | | the signed-in user only |
 
 A limited token with the `read` scope can search and download; adding needs a full token. Page event:
 `{type: "resource", action: "put|delete|state", id}` on every project's stream.
+
+## Usage
+
+What Claude Code's work cost, as each PC last reported it. Global, not under a project.
+
+| Method | Path | Body | Returns |
+| --- | --- | --- | --- |
+| GET | `/api/usage` | | `{machines: [report, ...], titles: {"<project>/<task>": title}}`, the newest report first |
+| POST | `/api/usage` | a report: `{machine, name, from, to, projects: [{label, project, main, sub, sessions, workers, startup, workerCalls, workerCallsMax, workerContext, workerContextMax, compactions, again}], daily: {day: {label: [lead, workers]}}, tasks: [{project, task, cost, sessions}]}` | replaces that machine's report. `pb usage` sends it |
+
+Costs are dollars at API list prices, context is tokens, and `again` is tokens written to the cache a second time after it ran out.
 
 ## Media
 

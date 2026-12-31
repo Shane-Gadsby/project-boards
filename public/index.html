@@ -36,6 +36,7 @@
 			<button class="tab" data-tab="reports" role="tab"><span class="ico" aria-hidden="true">&#9873;</span><span class="long">Reports</span> <span class="badge" id="badge-reports"></span></button>
 			<button class="tab" data-tab="research" role="tab" title="Research any project has done, with its age"><span class="ico" aria-hidden="true">&#128270;</span><span class="long">Research</span> <span class="badge muted" id="badge-research"></span></button>
 			<button class="tab" data-tab="resources" role="tab" title="Premade assets every project can use"><span class="ico" aria-hidden="true">&#128230;</span><span class="long">Resources</span><span class="short">Assets</span> <span class="badge muted" id="badge-resources"></span></button>
+			<button class="tab" data-tab="usage" role="tab" title="What the work cost in the last 30 days, by project"><span class="ico" aria-hidden="true">&#128200;</span><span class="long">Usage</span></button>
 		</nav>
 	</div>
 </header>
@@ -147,6 +148,7 @@
 		<div id="shelf-list"></div>
 		<div id="shelf-view" hidden></div>
 	</section>
+	<section id="tab-usage" class="tabpane" hidden><div id="usage-pane"></div></section>
 	<section id="empty" class="empty" hidden></section>
 </main>
 
@@ -165,6 +167,11 @@
 			<select name="maxSubagents"></select>
 			<small>How many sub-agents a session may run for this project. 0 = none (the session works alone).</small>
 		</label>
+		<div class="budget-row">
+			<label>Calls for each sub-agent <input name="workerCalls" type="number" min="1" max="5000"></label>
+			<label>Context for each, in tokens <input name="workerContext" type="number" min="10000" max="2000000" step="10000"></label>
+		</div>
+		<p class="hint">What one sub-agent may use. Its cost grows with the square of its length, so sessions split a package that would not fit.</p>
 		<label>Hand-off lanes <input name="lanes" placeholder="e.g. PC1, PC2 (blank for one list)"></label>
 		<label>Banner <input name="banner" placeholder="One line shown above the board"></label>
 		<label>Conventions <textarea name="conventions" rows="3" placeholder="This project's own working rules, one per line. Every session reads them at the start (pb start)."></textarea></label>
@@ -298,6 +305,7 @@
 <script src="/render.js"></script>
 <script src="/research.js"></script>
 <script src="/resources.js"></script>
+<script src="/usage.js"></script>
 <script src="/app.js"></script>
 <script src="/procs.js"></script>
 </body>

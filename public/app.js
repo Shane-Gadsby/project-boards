@@ -166,7 +166,7 @@ function renderPicker() {
 	}
 }
 
-const TABS = ['handoffs', 'tasks', 'docs', 'procedures', 'reports', 'research', 'resources'];
+const TABS = ['handoffs', 'tasks', 'docs', 'procedures', 'reports', 'research', 'resources', 'usage'];
 
 // #/<project>/<tab>, and #/<project>/docs/<doc id> for an open doc (resources/<id> likewise).
 function routeFromHash() {
@@ -355,6 +355,8 @@ function connectEvents(reconnecting = false) {
 			researchEvent(ev);
 		} else if (ev.type === 'resource') {
 			shelfChanged();
+		} else if (ev.type === 'usage') {
+			usageChanged();
 		} else if (ev.type === 'watchers') {
 			state.neededBy = ev.record || {};
 			scheduleRender('tasks');
@@ -599,6 +601,10 @@ function renderTabs() {
 	$('#tab-resources').hidden = state.tab !== 'resources';
 	if (state.tab === 'resources') {
 		shelfShown();
+	}
+	$('#tab-usage').hidden = state.tab !== 'usage';
+	if (state.tab === 'usage') {
+		usageShown();
 	}
 	renderProcedures(); // public/procs.js
 }
@@ -1476,6 +1482,8 @@ function openSettings() {
 	f.description.value = p.description || '';
 	f.maxSubagents.innerHTML = Array.from({ length: 11 }, (_, i) => `<option value="${i}">${i}${i === 0 ? ' (none)' : ''}</option>`).join('');
 	f.maxSubagents.value = String(p.maxSubagents);
+	f.workerCalls.value = p.workerBudget.calls;
+	f.workerContext.value = p.workerBudget.context;
 	f.lanes.value = (p.lanes || []).map((l) => l.name).join(', ');
 	f.banner.value = p.banner || '';
 	f.conventions.value = p.conventions || '';
@@ -1490,7 +1498,7 @@ function openSettings() {
 }
 
 function settingsValues(f) {
-	return { name: f.name.value, path: f.path.value, description: f.description.value, maxSubagents: Number(f.maxSubagents.value), banner: f.banner.value,
+	return { name: f.name.value, path: f.path.value, description: f.description.value, maxSubagents: Number(f.maxSubagents.value), workerCalls: f.workerCalls.value, workerContext: f.workerContext.value, banner: f.banner.value,
 		conventions: f.conventions.value, handover: f.handover.value };
 }
 
@@ -1506,6 +1514,11 @@ async function saveSettings() {
 		if (now[k] !== settingsBase[k]) {
 			body[k] = now[k];
 		}
+	}
+	if (body.workerCalls !== undefined || body.workerContext !== undefined) {
+		body.workerBudget = { calls: body.workerCalls, context: body.workerContext };
+		delete body.workerCalls;
+		delete body.workerContext;
 	}
 	const lanesText = f.lanes.value.split(',').map((s) => s.trim()).filter(Boolean);
 	const known = state.slug === slug ? state.project : state.projects.find((p) => p.slug === slug);

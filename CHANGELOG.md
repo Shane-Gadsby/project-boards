@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.29.0 (2026-12-31)
+
+**What the work costs, and briefs that cost less** (tasks 89 to 94).
+
+- **Usage tab and `pb usage`:** what Claude Code's work cost in the last 30 days at API list prices, by day, project and task: lead
+  sessions against sub-agents, how large the workers were, compactions, and context paid for twice. `pb usage` reads the transcripts on
+  the PC it runs on (20 GB in about 20 seconds, then only what changed) and sends totals, never text. After the first run by hand, a session
+  start refreshes it in the background, at most every 6 hours.
+- **Worker budget** beside the sub-agent limit: calls (80) and context (200,000 tokens) for each, in the settings, `pb settings`,
+  `pb start` and `pb set --worker-calls N --worker-context 200k`. The brief says when a worker of the last day went past it.
+- **A short brief after a compaction:** settings, hand-over, one line for each convention and rule, the inbox count and the active task
+  ids. At the start, a project's conventions stop at 1,500 characters; `pb onboard --section conventions` prints them all. A session that
+  has compacted three times is told to finish and hand over.
+- **Sub-agents no longer hear from the board.** Only the lead session is told about answers and gets the brief. The hook after a tool
+  call now runs for Bash, Edit and Write only; existing settings are changed on the first command, keeping a copy.
+- **Missing folders:** `pb projects` marks a project whose folder is not on this machine, `pb where` says when the current folder looks like
+  its new home, and `pb project move <slug> <folder>` puts it right.
+- **Big sounds play at once:** a WAV or FLAC over 1 MB is heard through a small OGG the server makes the first time (needs ffmpeg there;
+  without it the original plays). Downloads are the original.
+
 ## 1.28.0 (2026-12-28)
 
 **Resources: single files, 3D, pictures, any size, and many at once** (tasks 83 to 88).

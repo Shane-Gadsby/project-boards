@@ -215,7 +215,8 @@ function shelfPlay(f, row) {
 	}
 	$('span', bar).textContent = f.path.split('/').pop();
 	const audio = $('audio', bar);
-	audio.src = shelfFile(f.id, f.path);
+	// A big WAV or FLAC is played from a small copy the server makes, where the browser plays OGG; a download is the original.
+	audio.src = audio.canPlayType('audio/ogg; codecs="vorbis"') ? shelfFile(f.id, f.path).replace('/file/', '/listen/') : shelfFile(f.id, f.path);
 	audio.play().catch(() => {}); // the player itself says when a browser cannot
 	home.querySelectorAll('.playing').forEach((x) => x.classList.remove('playing'));
 	row.classList.add('playing');
