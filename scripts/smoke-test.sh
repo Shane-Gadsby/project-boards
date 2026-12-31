@@ -407,6 +407,8 @@ check "add a task there" "$PB" add --title "sub task"
 check "list it" "$PB" tasks
 has "the task is listed" "sub task"
 # Several hosts, several boards, several PCs. The path functions first, checked with Windows paths as well (no Windows needed).
+check "every theme is readable and complete" node "$ROOT/scripts/themes-test.js"
+check "the login page gets its theme" sh -c "curl -fsS $BASE/themes.js | grep -q boardTokens && curl -fsS $BASE/themes.css | grep -q theme-print"
 check "path functions, POSIX and Windows" node "$ROOT/scripts/paths-test.js"
 # Two folders on two servers (the root server and the sub-path one), a sub-board inside a repo: each marker names its own.
 rm -rf "$WORK/pcA"; mkdir -p "$WORK/pcA/repo/sub/deep" "$WORK/pcA/repo/docs"

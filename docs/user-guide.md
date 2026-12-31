@@ -25,6 +25,15 @@ you looked at.
 
 A yellow **banner** under the top bar is a one-line message from the project (set in its settings, or by a session).
 
+### Themes
+
+**Themes** in the top bar (in the menu on a phone) has 25: the board's own look and 24 from Frameling. You pick two, one for the
+day and one for the night: press **Day** or **Night** under a theme and it is on at once.
+
+- **Light** shows the day one, **Dark** the night one, and **Auto** follows your computer. The board starts on Light, in its own look.
+- A few have a faint print round the page: camo, strawberry seeds, or sock stripes. The tick box at the bottom turns the prints off.
+- The choice is kept in the browser, so your phone and your PC can differ. The sign-in page and shared docs follow it too.
+
 ## Hand-offs tab
 
 ### Message the project

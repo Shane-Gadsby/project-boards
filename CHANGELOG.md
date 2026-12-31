@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.30.0 (2026-12-31)
+
+**Themes** (tasks 95 and 96).
+
+- **25 themes and a picker:** the board's own look, and the 24 from the Electron version of Frameling, with their prints. Pick one for the
+  day and one for the night, then Light, Dark or Auto, which follows the computer. Kept in the browser. The board looks as it did until you
+  choose.
+- **Every colour is a token.** `public/themes.js` turns a theme's colours into the ones `style.css` uses, and moves any that would be
+  hard to read. `scripts/themes-test.js` checks 66 pairs of colours in every theme.
+- **On a phone** a long path in a hand-off no longer makes the page scroll sideways.
+
 ## 1.29.0 (2026-12-31)
 
 **What the work costs, and briefs that cost less** (tasks 89 to 94).
