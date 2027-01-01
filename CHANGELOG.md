@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.30.1 (2027-01-01)
+
+- **Pasted images are named in your message:** paste a screenshot into the message box and its filename goes in at the cursor, so you can
+  write about several in one go and the session knows which is which. Ctrl+Z takes the name out again. The same when editing a message.
+
 ## 1.30.0 (2026-12-31)
 
 **Themes** (tasks 95 and 96).

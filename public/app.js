@@ -1045,7 +1045,7 @@ function messageEditing(n, h) {
 	});
 	const strip = el('<div class="media message-media" hidden></div>');
 	const redraw = () => renderAttachments(strip, draft.media, redraw);
-	acceptImages(ta, () => draft.media, redraw);
+	acceptImages(ta, () => draft.media, redraw, { names: true });
 	redraw();
 	const row = el('<div class="actions"><button type="button" class="cancel">Cancel</button><button type="button" class="primary save" title="Ctrl+Enter">Save</button></div>');
 	const save = async () => {
@@ -2695,14 +2695,34 @@ function renderAttachments(box, list, onChange) {
 	}
 }
 
-// Paste and drop images into a textarea; getList() gives the list to add to.
-function acceptImages(ta, getList, onChange) {
+// Put words in at the caret (over any selection), spaced from what is around them. execCommand, so Ctrl+Z takes them out
+// again and the box's own input listeners run; setRangeText where a browser refuses it.
+function insertAtCaret(ta, words) {
+	const before = ta.value.slice(0, ta.selectionStart);
+	const after = ta.value.slice(ta.selectionEnd);
+	const text = `${before && !/\s$/.test(before) ? ' ' : ''}${words}${/^\s/.test(after) ? '' : ' '}`;
+	if (!document.execCommand('insertText', false, text)) {
+		ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, 'end');
+		ta.dispatchEvent(new Event('input', { bubbles: true }));
+	}
+}
+
+// Paste and drop images into a textarea; getList() gives the list to add to. With `names`, a pasted image's filename
+// also goes in at the caret, so the words around it can say which image they mean.
+function acceptImages(ta, getList, onChange, { names = false } = {}) {
 	ta.addEventListener('paste', (e) => {
 		const files = [...(e.clipboardData?.items || [])].filter((i) => i.kind === 'file').map((i) => i.getAsFile());
-		if (files.some((f) => f && f.type.startsWith('image/')) && addImages(getList(), files, onChange)) {
+		const added = addImages(getList(), files, onChange);
+		if (added) {
 			// Text pasted along with an image (some apps put both on the clipboard) still goes in.
-			if (!e.clipboardData.getData('text/plain')) {
+			const text = e.clipboardData.getData('text/plain');
+			if (!text) {
 				e.preventDefault();
+			}
+			// A file manager's text is often the file's name or path already: not twice.
+			const fresh = names ? getList().slice(-added).map((m) => m.name).filter((name) => !text.includes(name)) : [];
+			if (fresh.length) {
+				insertAtCaret(ta, fresh.join(' '));
 			}
 		}
 	});
@@ -2725,7 +2745,7 @@ function acceptImages(ta, getList, onChange) {
 function renderMessageMedia() {
 	renderAttachments($('#message-media'), messageMedia, renderMessageMedia);
 }
-acceptImages($('#message-text'), () => messageMedia, renderMessageMedia);
+acceptImages($('#message-text'), () => messageMedia, renderMessageMedia, { names: true });
 $('#message-text').addEventListener('keydown', (e) => {
 	if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
 		e.preventDefault();
