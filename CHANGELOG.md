@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.30.3 (2027-01-01)
+
+Boards with many pictures and videos are quick again over the internet (task 100).
+
+- **Opening a board no longer loads everything on it:** finished hand-offs are drawn when you open Done, 20 at a time as you scroll, and a
+  video or sound loads only when it is near the screen. Opening a board with 179 videos made 251 requests; it now makes 5.
+- **Pictures and videos are kept by your browser,** so a reload does not download them again. The page's own files are checked with an ETag.
+- **Videos are sent in pieces of up to 2 MB,** so one you have moved away from stops using the connection.
+
 ## 1.30.2 (2027-01-01)
 
 - **Pasted images are named in hand-off replies too:** 1.30.1 did it only in the message box at the top and when editing a message. Now every

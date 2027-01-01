@@ -12,6 +12,7 @@ const { onboardingText, shortOnboardingText } = require('./lib/onboarding');
 const { enrolText } = require('./lib/enrol');
 const crypto = require('crypto');
 const zlib = require('zlib');
+const { pipeline } = require('stream');
 const { createAuth } = require('./lib/auth');
 const { depsText } = require('./lib/deps-guide');
 const { installScript, installPs1Script } = require('./lib/install');
@@ -30,7 +31,7 @@ const { createUsage } = require('./lib/usage');
 const { createLocks } = require('./lib/locks');
 const { createProcedures } = require('./lib/procedures');
 
-const VERSION = '1.30.2';
+const VERSION = '1.30.3';
 const ROOT = __dirname;
 const PORT = Number(process.env.PB_PORT || 4780);
 const HOST = process.env.PB_HOST || '0.0.0.0';
@@ -1784,29 +1785,48 @@ function servePage(req, res, file) {
 	res.end(html);
 }
 
-function serveFile(res, file, req) {
-	if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
+// The most one open-ended Range request ("from here to the end", how players ask for a video) gets. The player asks for
+// the next piece when it needs it; without a limit, a proxy can go on fetching the rest of a video nobody is watching.
+const RANGE_MAX = 2 * 1024 * 1024;
+
+function serveFile(res, file, req, { cache = 'no-cache' } = {}) {
+	const stat = fs.statSync(file, { throwIfNoEntry: false });
+	if (!stat || !stat.isFile()) {
 		send(res, 404, { error: 'not found' });
 		return;
 	}
-	const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+	const size = stat.size;
+	const etag = `"${size.toString(36)}-${Math.floor(stat.mtimeMs).toString(36)}"`;
+	const headers = { 'Cache-Control': cache, ETag: etag };
+	const asked = (req && req.headers) || {};
+	// A proxy that compresses the answer marks the tag weak (W/), and the browser sends it back like that.
+	if (String(asked['if-none-match'] || '').split(',').some((t) => t.trim().replace(/^W\//, '') === etag)) {
+		res.writeHead(304, headers);
+		res.end();
+		return;
+	}
+	headers['Content-Type'] = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+	headers['Accept-Ranges'] = 'bytes';
+	// Closes the file when the browser goes away halfway, which pipe() would leave open.
+	const stream = (opts) => pipeline(fs.createReadStream(file, opts), res, () => {});
 	// Browsers seek in audio and video with Range requests; without an answer the scrub bar of an MP3 does nothing.
-	const size = fs.statSync(file).size;
-	const range = req && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+	// If-Range: the rest of a copy the browser already has part of, so only good while the file is the same.
+	const range = (!asked['if-range'] || asked['if-range'] === etag) && /^bytes=(\d*)-(\d*)$/.exec(asked.range || '');
 	if (range && (range[1] || range[2])) {
 		const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
-		const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+		const wanted = range[1] ? (range[2] ? Number(range[2]) : start + RANGE_MAX - 1) : size - 1;
+		const end = Math.min(size - 1, wanted);
 		if (start > end || start >= size) {
 			res.writeHead(416, { 'Content-Range': `bytes */${size}` });
 			res.end();
 			return;
 		}
-		res.writeHead(206, { 'Content-Type': type, 'Cache-Control': 'no-cache', 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
-		fs.createReadStream(file, { start, end }).pipe(res);
+		res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
+		stream({ start, end });
 		return;
 	}
-	res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache', 'Accept-Ranges': 'bytes', 'Content-Length': size });
-	fs.createReadStream(file).pipe(res);
+	res.writeHead(200, { ...headers, 'Content-Length': size });
+	stream();
 }
 
 // The titles of the tasks the usage reports name, for the page.
@@ -2871,7 +2891,8 @@ async function route(req, res) {
 		if (!SLUG_RE.test(slug) || file.includes('/') || file.startsWith('.')) {
 			throw httpError(400, 'bad media path');
 		}
-		return serveFile(res, path.join(projectDir(slug), 'media', file), req);
+		// An upload gets a name of its own (its time) and is never changed, so a browser may keep it for good.
+		return serveFile(res, path.join(projectDir(slug), 'media', file), req, { cache: 'private, max-age=31536000, immutable' });
 	}
 	if ((parts[0] === 'enrol' || parts[0] === 'enroll') && method === 'GET') {
 		return send(res, 200, enrolText({ base: baseUrl(req), root: CLIENT_ROOT, projects: [...projects.values()].map((p) => p.meta), rules: rulesMarkdown(), cliVersion: info && info.version }), { 'Content-Type': 'text/markdown; charset=utf-8' });
@@ -2937,7 +2958,7 @@ async function route(req, res) {
 		if (file.endsWith('.html') && fs.existsSync(file)) {
 			return servePage(req, res, file);
 		}
-		return serveFile(res, file);
+		return serveFile(res, file, req);
 	}
 	throw httpError(404, 'not found');
 }

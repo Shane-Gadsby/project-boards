@@ -697,8 +697,40 @@ function lanes() {
 	return (state.project && state.project.lanes) || [];
 }
 
-// How many finished hand-offs the board loads and draws; older ones come from a search.
+// How many finished hand-offs the board loads; older ones come from a search.
 const ACTED_SHOWN = 200;
+// They are drawn only while Done is open, this many at a time: a board can hold hundreds of pictures and videos, and
+// drawing them all at once starts downloads that hold up everything else on a slow link.
+const ACTED_STEP = 20;
+let actedDrawn = ACTED_STEP;
+let actedFor = ''; // the project and filter actedDrawn counts for
+
+// A video or sound fetches nothing until it has been near the screen for a moment (browsers have no loading="lazy" for
+// them), so scrolling past a hundred of them does not fetch a hundred.
+const MEDIA_DWELL_MS = 250;
+const mediaTimers = new WeakMap();
+const mediaNear = new IntersectionObserver((entries) => {
+	for (const { target: m, isIntersecting } of entries) {
+		clearTimeout(mediaTimers.get(m));
+		if (isIntersecting) {
+			mediaTimers.set(m, setTimeout(() => {
+				mediaNear.unobserve(m);
+				m.preload = 'metadata';
+			}, MEDIA_DWELL_MS));
+		}
+	}
+}, { rootMargin: '300px 0px' });
+
+const actedNear = new IntersectionObserver((entries) => {
+	if (entries.some((e) => e.isIntersecting)) {
+		drawMoreActed();
+	}
+}, { rootMargin: '600px 0px' });
+
+function drawMoreActed() {
+	actedDrawn += ACTED_STEP;
+	renderHandoffs();
+}
 
 async function searchActed() {
 	const q = $('#done-filter').value.trim().toLowerCase();
@@ -792,8 +824,21 @@ function renderHandoffs() {
 		$('#answered').replaceChildren(el('<div class="none">Nothing waiting to be picked up.</div>'));
 	}
 	$('#count-answered').textContent = answered.length ? `(${answered.length})` : '';
-	const shown = acted.slice(0, ACTED_SHOWN);
+	const listed = acted.slice(0, ACTED_SHOWN);
+	if (actedFor !== `${state.slug} ${filter}`) {
+		actedFor = `${state.slug} ${filter}`;
+		actedDrawn = ACTED_STEP;
+	}
+	const shown = $('.done-section').open ? listed.slice(0, actedDrawn) : [];
 	renderKeyed($('#acted'), shown, (h) => h.id, (h) => `${h.version}:${h.state}:${h.trimmed ? 'cut' : ''}`, renderHandoffCard);
+	const more = $('#acted-more');
+	more.hidden = shown.length === 0 || shown.length === listed.length;
+	more.textContent = `Show more (${listed.length - shown.length} left)`;
+	// Observed afresh each time: the observer only reports changes, and the button may still be near after a short batch.
+	actedNear.unobserve(more);
+	if (!more.hidden) {
+		actedNear.observe(more);
+	}
 	$('#count-acted').textContent = `(${filter && state.actedSearch && state.actedSearch.q === filter ? `${acted.length}${state.actedSearch.more ? '+' : ''} of ` : ''}${state.actedTotal ?? all.filter((h) => h.state === 'acted').length})`;
 }
 
@@ -857,12 +902,12 @@ function renderHandoffCard(h) {
 			}
 			if (mediaKind(m) === 'audio') {
 				// Wide, like a video, so the player's controls and time stay usable; no autoplay, so it is silent until played.
-				return `<figure class="aud"><audio src="${esc(mediaUrl(m.url))}" controls preload="metadata"></audio>${m.caption ? `<figcaption>${esc(m.caption)}</figcaption>` : ''}</figure>`;
+				return `<figure class="aud"><audio src="${esc(mediaUrl(m.url))}" controls preload="none"></audio>${m.caption ? `<figcaption>${esc(m.caption)}</figcaption>` : ''}</figure>`;
 			}
 			if (mediaKind(m) === 'video') {
 				// Videos start muted (browsers only autoplay muted ones, and a page of them should not blare), so say so and
 				// give a one-click unmute; the native mute button is easy to miss and a muted video looks like one with no sound.
-				return `<figure class="vid" data-caption="${esc(m.caption)}"><video src="${esc(mediaUrl(m.url))}" muted controls playsinline preload="metadata"></video><figcaption>${esc(m.caption)}<button type="button" class="unmute" title="Videos start muted. Click to hear this one.">Sound is off: click to unmute</button><button type="button" class="enlarge">Enlarge</button></figcaption></figure>`;
+				return `<figure class="vid" data-caption="${esc(m.caption)}"><video src="${esc(mediaUrl(m.url))}" muted controls playsinline preload="none"></video><figcaption>${esc(m.caption)}<button type="button" class="unmute" title="Videos start muted. Click to hear this one.">Sound is off: click to unmute</button><button type="button" class="enlarge">Enlarge</button></figcaption></figure>`;
 			}
 			return `<figure><img src="${esc(mediaUrl(m.url))}" alt="${esc(m.caption)}" loading="lazy">${m.caption ? `<figcaption>${esc(m.caption)}</figcaption>` : ''}</figure>`;
 		};
@@ -872,6 +917,7 @@ function renderHandoffCard(h) {
 		html += '<button type="button" class="untrim">Some of this was too long to load with the board: show all of it</button>';
 	}
 	n.innerHTML = html;
+	$$('.media video, .media audio', n).forEach((m) => mediaNear.observe(m));
 	if (h.trimmed) {
 		$('.untrim', n).addEventListener('click', async () => {
 			const full = await api('GET', P(`/handoffs/${encodeURIComponent(h.id)}`)).catch((e) => alert(e.message));
@@ -2791,6 +2837,8 @@ document.addEventListener('keydown', (e) => {
 });
 $('#task-filter').addEventListener('input', debounce(renderTasks, 150));
 $('#done-filter').addEventListener('input', debounce(searchActed, 200));
+$('.done-section').addEventListener('toggle', () => renderHandoffs());
+$('#acted-more').addEventListener('click', drawMoreActed);
 $('#older-filter').addEventListener('input', debounce(searchOlder, 250));
 $('.column[data-status="done"] .more').addEventListener('click', () => {
 	state.showAllDone = true;

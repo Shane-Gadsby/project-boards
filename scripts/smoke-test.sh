@@ -55,6 +55,20 @@ has "the task is listed" "first task"
 check "summary" "$PB" update 1 --summary "where it stands" --note "noisy step"
 check "task shows summary" "$PB" task 1
 has "summary is there" "where it stands"
+# Uploads: kept by the browser, checked by ETag, and an open-ended range gets a piece, not the whole rest of the file.
+head -c 3000000 /dev/zero > "$WORK/clip.mp4"
+MEDIA=$BASE$(curl -fsS --data-binary @"$WORK/clip.mp4" "$BASE/api/projects/demo/media?name=clip.mp4" | sed -n 's/.*"url": *"\([^"]*\)".*/\1/p')
+check "media headers" curl -fsS -o /dev/null -D - "$MEDIA"
+has "media may be kept" "private, max-age=31536000, immutable"
+TAG=$(sed -n 's/^ETag: *\(.*\)\r$/\1/p' "$WORK/out")
+code() { curl -sS -o /dev/null -w '%{http_code} %{size_download}' "$@"; }
+check "media unchanged is a 304" test "$(code -H "If-None-Match: W/$TAG" "$MEDIA")" = "304 0"
+check "open-ended range is capped" test "$(code -H 'Range: bytes=0-' "$MEDIA")" = "206 2097152"
+check "the rest of it" test "$(code -H 'Range: bytes=2097152-' "$MEDIA")" = "206 902848"
+check "a closed range is as asked" test "$(code -H 'Range: bytes=0-2999999' "$MEDIA")" = "206 3000000"
+check "the last bytes" test "$(code -H 'Range: bytes=-100' "$MEDIA")" = "206 100"
+check "a range past the end" test "$(code -H 'Range: bytes=3000000-' "$MEDIA" | cut -c1-3)" = "416"
+check "an old If-Range gets it all" test "$(code -H 'Range: bytes=5-' -H 'If-Range: "old"' "$MEDIA")" = "200 3000000"
 ENTRY=$("$PB" task 1 --json | sed -n 's/.*"id": "\([0-9a-f]\{6\}\)".*/\1/p' | head -1)
 check "hide a log entry" "$PB" log hide 1 "$ENTRY"
 check "hidden entry is left out" sh -c "! \"$PB\" task 1 | grep -q noisy"
