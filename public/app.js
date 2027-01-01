@@ -1045,7 +1045,7 @@ function messageEditing(n, h) {
 	});
 	const strip = el('<div class="media message-media" hidden></div>');
 	const redraw = () => renderAttachments(strip, draft.media, redraw);
-	acceptImages(ta, () => draft.media, redraw, { names: true });
+	acceptImages(ta, () => draft.media, redraw);
 	redraw();
 	const row = el('<div class="actions"><button type="button" class="cancel">Cancel</button><button type="button" class="primary save" title="Ctrl+Enter">Save</button></div>');
 	const save = async () => {
@@ -2707,9 +2707,9 @@ function insertAtCaret(ta, words) {
 	}
 }
 
-// Paste and drop images into a textarea; getList() gives the list to add to. With `names`, a pasted image's filename
-// also goes in at the caret, so the words around it can say which image they mean.
-function acceptImages(ta, getList, onChange, { names = false } = {}) {
+// Paste and drop images into a textarea; getList() gives the list to add to. A pasted image's filename also
+// goes in at the caret, so the words around it can say which image they mean.
+function acceptImages(ta, getList, onChange) {
 	ta.addEventListener('paste', (e) => {
 		const files = [...(e.clipboardData?.items || [])].filter((i) => i.kind === 'file').map((i) => i.getAsFile());
 		const added = addImages(getList(), files, onChange);
@@ -2720,7 +2720,7 @@ function acceptImages(ta, getList, onChange, { names = false } = {}) {
 				e.preventDefault();
 			}
 			// A file manager's text is often the file's name or path already: not twice.
-			const fresh = names ? getList().slice(-added).map((m) => m.name).filter((name) => !text.includes(name)) : [];
+			const fresh = getList().slice(-added).map((m) => m.name).filter((name) => !text.includes(name));
 			if (fresh.length) {
 				insertAtCaret(ta, fresh.join(' '));
 			}
@@ -2745,7 +2745,7 @@ function acceptImages(ta, getList, onChange, { names = false } = {}) {
 function renderMessageMedia() {
 	renderAttachments($('#message-media'), messageMedia, renderMessageMedia);
 }
-acceptImages($('#message-text'), () => messageMedia, renderMessageMedia, { names: true });
+acceptImages($('#message-text'), () => messageMedia, renderMessageMedia);
 $('#message-text').addEventListener('keydown', (e) => {
 	if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
 		e.preventDefault();

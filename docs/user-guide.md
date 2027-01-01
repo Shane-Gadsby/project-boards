@@ -42,7 +42,8 @@ The box at the top sends a free-text message to the project's sessions. It lands
 answer, and shows under "Answered" until a session reads it, then under "Done" with the session's reply note if it left one.
 
 Paste a screenshot while you're typing and its filename goes in where the cursor is, so you can write about each image
-right beside its name. The image itself shows under the box, and is sent with the message.
+right beside its name. The image itself shows under the box, and is sent with the message. The
+answer and note boxes on hand-offs do the same.
 
 Two tickboxes sit under **Send message**, and both clear after each send:
 

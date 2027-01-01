@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.30.2 (2027-01-01)
+
+- **Pasted images are named in hand-off replies too:** 1.30.1 did it only in the message box at the top and when editing a message. Now every
+  box that takes a pasted image puts its filename in at the cursor: answers, notes and the notes of a step.
+
 ## 1.30.1 (2027-01-01)
 
 - **Pasted images are named in your message:** paste a screenshot into the message box and its filename goes in at the cursor, so you can
